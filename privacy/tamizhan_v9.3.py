@@ -1,9 +1,9 @@
 # ╔══════════════════════════════════════════════════════════════════════╗
-# ║   TAMIZHAN MOVIES — ULTRA DOWNLOADER + AUTO-FIX  v9.2                ║
+# ║   TAMIZHAN MOVIES — ULTRA DOWNLOADER + AUTO-FIX  v9.3                ║
 # ║   Menu [1] Download→Fix→Upload  [2] Direct ZIP  [3] GDrive ZIP       ║
 # ║   [4] GDrive Clone→Remux→Patch  [5] Folder/File Auto-Fix             ║
 # ║   [6] Manual Edit Tracks→Remux→Upload                                ║
-# ║   v9.2: ⚡ Smart remux skip  🔁 Resume  🎵 A/V Sync Fix             ║
+# ║   v9.3: ⚡ Smart remux skip  🔁 Resume  🎵 A/V Sync Fix             ║
 # ╚══════════════════════════════════════════════════════════════════════╝
 
 import copy
@@ -3877,7 +3877,7 @@ def manual_edit_and_upload():
 def _banner():
     print(f"""{C}
 ╔══════════════════════════════════════════════════════════════╗
-║    🎬📺 TAMIZHAN MOVIES — DOWNLOADER + AUTO-FIX  v9.2       ║
+║    🎬📺 TAMIZHAN MOVIES — DOWNLOADER + AUTO-FIX  v9.3       ║
 ║   Direct Download → Fix → Upload to Drive (Maximum Speed)    ║
 ║   ⚡ Smart remux skip  🔁 Resume broken downloads           ║
 ╚══════════════════════════════════════════════════════════════╝{X}
