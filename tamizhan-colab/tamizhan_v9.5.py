@@ -168,14 +168,9 @@ if _state == "ready":
 elif _state == "offline":
     print("⏳ Google could not be reached — your saved login is tried again when needed.")
 else:
-    if _SECRET_ERR:
-        print("🔑 Saved login not used, so Google will ask for permission:")
-        for _n, _why in _SECRET_ERR.items():
-            print(f"   ✘ {_n} {_why}")
     try:
         from google.colab import drive as _drv
         if not os.path.ismount("/content/drive"):
-            print("📂 Mounting Google Drive...  (menu 7 = log in once, no more popups)")
             _drv.mount("/content/drive")
         else:
             print("✅ Drive already mounted.")
