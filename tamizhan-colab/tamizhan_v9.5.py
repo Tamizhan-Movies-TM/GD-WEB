@@ -385,9 +385,15 @@ def _prompt_und_langs(audio_tracks):
 
 
 def _clean_site_prefix(name):
-    """Strip leading site-name prefixes like 'www.example.com - '."""
+    """
+    Strip leading site-name prefixes like 'www.example.com - '.
+    Without "www." only common web endings count, so that titles such as
+    "Mr.Robot - S01E01" keep their name.
+    """
     cleaned = re.sub(
-        r'^(?:www\.)?[A-Za-z0-9_-]+\.[A-Za-z]{2,6}[\s_-]+', '', name
+        r'^(?:www\.[a-z0-9_-]+\.[a-z]{2,6}'
+        r'|[a-z0-9_-]+\.(?:com|net|org|info|biz|xyz|site|online))[\s_-]+',
+        '', name, flags=re.IGNORECASE,
     ).strip(" -_")
     return cleaned if cleaned else name
 
@@ -452,6 +458,7 @@ class LiveBar:
     """Thread-safe animated progress bar with speed and ETA display."""
 
     BAR_WIDTH = 28
+    _running  = set()               # bars that are still drawing
 
     def __init__(self, total_bytes, label="", phase=""):
         self.total  = max(total_bytes, 1)
@@ -464,7 +471,16 @@ class LiveBar:
         self._lt    = time.time()
         self._spd   = 0.0
         self._alive = True
+        LiveBar._running.add(self)
         threading.Thread(target=self._loop, daemon=True).start()
+
+    @classmethod
+    def stop_all(cls):
+        """Stop every bar that is still drawing (after Ctrl-C / "Stop")."""
+        for bar in list(cls._running):
+            with bar._lock:         # wait for a draw in progress
+                bar._alive = False
+            cls._running.discard(bar)
 
     def update(self, n):
         """Add n bytes to the completed count and refresh speed."""
@@ -490,6 +506,8 @@ class LiveBar:
 
     def _draw(self):
         with self._lock:
+            if not self._alive:
+                return
             pct    = min(self.done / self.total, 1.0)
             filled = int(self.BAR_WIDTH * pct)
             bar    = f"{G}{'▣' * filled}{D}{'▢' * (self.BAR_WIDTH - filled)}{X}"
@@ -507,6 +525,7 @@ class LiveBar:
 
     def finish(self, ok=True):
         self._alive = False
+        LiveBar._running.discard(self)
         time.sleep(0.25)
         ela = time.time() - self._t0
         avg = self.total / ela / 1_048_576 if ela else 0
@@ -895,7 +914,10 @@ def _gdrive_list_folder_recursive(folder_fid, tok, _prefix=""):
 #  DRIVE UPLOAD  (resumable API — Maximum Speed)
 # ══════════════════════════════════════════════════════════════════════
 def _start_resumable_session(tok, mime, file_size, file_name, file_id, folder_id):
-    """Initiate a Drive resumable upload session. Returns the upload URL or None."""
+    """
+    Initiate a Drive resumable upload session. Returns the upload URL or None.
+    Network drops and temporary server errors are retried, never raised.
+    """
     if file_id:
         url    = (f"https://www.googleapis.com/upload/drive/v3/files/{file_id}"
                   f"?uploadType=resumable&supportsAllDrives=true")
@@ -909,20 +931,32 @@ def _start_resumable_session(tok, mime, file_size, file_name, file_id, folder_id
         method = _SESSION.post
         meta   = {"name": file_name, "parents": [folder_id]}
 
-    resp = method(
-        url,
-        headers={
-            "Authorization":        f"Bearer {tok}",
-            "Content-Type":         "application/json",
-            "X-Upload-Content-Type": mime,
-            "X-Upload-Content-Length": str(file_size),
-        },
-        json=meta,
-        timeout=30,
-    )
-    if resp.status_code not in (200, 308):
-        return None
-    return resp.headers.get("Location")
+    err = ""
+    for attempt in range(MAX_RETRY):
+        if attempt:
+            time.sleep(2 ** attempt)
+        try:
+            resp = method(
+                url,
+                headers={
+                    "Authorization":        f"Bearer {tok}",
+                    "Content-Type":         "application/json",
+                    "X-Upload-Content-Type": mime,
+                    "X-Upload-Content-Length": str(file_size),
+                },
+                json=meta,
+                timeout=30,
+            )
+        except requests.RequestException as e:
+            err = f"network problem ({type(e).__name__})"
+            continue
+        if resp.status_code in (200, 308):
+            return resp.headers.get("Location")
+        err = f"HTTP {resp.status_code}"
+        if resp.status_code not in (408, 429) and resp.status_code < 500:
+            break                                  # permanent error
+    print(f"  {Y}⚠ Could not start the upload: {err}{X}")
+    return None
 
 
 _MIME_MAP = {
@@ -3402,6 +3436,7 @@ def main_menu():
             try:
                 actions[ch]()
             except KeyboardInterrupt:
+                LiveBar.stop_all()
                 print(f"\n{Y}↩ Stopped — returning to menu.{X}")
             except Exception as e:
                 print(f"\n{R}✘ Unexpected error: {e} — returning to menu.{X}")
@@ -3455,4 +3490,7 @@ except Exception:
     pass
 
 print(f"{G}✔ Tamizhan v9.5 loaded — all menus ready.  ⚡ Smart-skip  🔁 Resume  🎵 A/V Sync Fix{X}")
-main_menu()
+try:
+    main_menu()
+finally:
+    LiveBar.stop_all()
