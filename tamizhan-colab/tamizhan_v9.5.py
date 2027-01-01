@@ -3490,6 +3490,10 @@ except Exception:
     pass
 
 print(f"{G}✔ Tamizhan v9.5 loaded — all menus ready.  ⚡ Smart-skip  🔁 Resume  🎵 A/V Sync Fix{X}")
+if not _SAVED_LOGIN:
+    # Ask now, so the popup never interrupts an upload later
+    print(f"{Y}🔑 Google will ask for upload permission — click Allow.{X}")
+    _colab_auth()
 try:
     main_menu()
 finally:
