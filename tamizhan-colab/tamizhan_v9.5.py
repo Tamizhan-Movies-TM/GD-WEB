@@ -63,6 +63,7 @@ def _saved_login_token(login, force=False):
         if _SAVED_TOKEN[0] and not force and time.time() < _SAVED_TOKEN[1]:
             return _SAVED_TOKEN[0]
         err = ""
+        permanent = False
         for attempt in range(3):
             if attempt:
                 time.sleep(attempt * 2)
@@ -74,45 +75,98 @@ def _saved_login_token(login, force=False):
                     timeout=20,
                 )
                 data = r.json()
-            except (requests.RequestException, ValueError) as e:
+            except requests.RequestException as e:
                 err = f"network problem ({type(e).__name__})"
+                permanent = False
                 continue
+            except ValueError:
+                err = f"invalid answer from Google (HTTP {r.status_code})"
+                permanent = not (r.status_code == 429 or r.status_code >= 500)
+                if not permanent:
+                    continue
+                break
             if r.status_code == 200 and data.get("access_token"):
                 _SAVED_TOKEN[0] = data["access_token"]
                 _SAVED_TOKEN[1] = time.time() + int(data.get("expires_in", 3600)) - 600
                 return _SAVED_TOKEN[0]
             err = data.get("error", f"HTTP {r.status_code}")
-            if r.status_code < 500 and r.status_code != 429:
+            permanent = not (
+                r.status_code == 429 or r.status_code >= 500
+                or err in ("temporarily_unavailable", "rate_limit_exceeded")
+            )
+            if permanent:
                 break
         if err == "invalid_grant":
-            err = "login expired or was removed — run menu 7 again"
-        raise RuntimeError(f"saved Google login failed: {err}")
+            err = "login expired or was removed — run menu [7] again"
+            permanent = True
+        elif err == "invalid_client":
+            err = ("OAuth client ID/secret is wrong — check "
+                   "GD_CLIENT_ID and GD_CLIENT_SECRET")
+            permanent = True
+        raise _SavedLoginError(f"saved Google login failed: {err}", permanent)
+
+
+class _SavedLoginError(RuntimeError):
+    """A saved-login error. permanent=True: retrying cannot help."""
+
+    def __init__(self, message, permanent=False):
+        super().__init__(message)
+        self.permanent = permanent
 
 
 def _activate_saved_login(login):
-    """Test the saved login against Drive and switch it on. Returns True/False."""
+    """Test the saved login against Drive and switch it on.
+
+    Returns:
+      "ready"   -- Drive answered and the saved login is active.
+      "offline" -- a temporary problem (network/5xx); keep trying silently.
+      "invalid" -- the login cannot be used; the normal popups take over.
+    """
     global _SAVED_LOGIN
     try:
         tok = _saved_login_token(login, force=True)
-        r = requests.get(
-            "https://www.googleapis.com/drive/v3/files",
-            params={"pageSize": "1", "fields": "files(id)"},
-            headers={"Authorization": f"Bearer {tok}"}, timeout=20,
-        )
-        if r.status_code != 200:
-            hint = (" — is the Google Drive API enabled in your Cloud project?"
-                    if r.status_code == 403 else "")
-            raise RuntimeError(f"Drive answered HTTP {r.status_code}{hint}")
-    except (RuntimeError, requests.RequestException) as e:
+    except _SavedLoginError as e:
         print(f"⚠ {e}")
-        return False
+        if not e.permanent:
+            # Keep the login: the next Drive call retries it silently.
+            _SAVED_LOGIN = login
+            return "offline"
+        return "invalid"
+
+    problem = ""
+    for attempt in range(3):
+        if attempt:
+            time.sleep(attempt * 2)
+        try:
+            r = requests.get(
+                "https://www.googleapis.com/drive/v3/files",
+                params={"pageSize": "1", "fields": "files(id)"},
+                headers={"Authorization": f"Bearer {tok}"}, timeout=20,
+            )
+        except requests.RequestException as e:
+            problem = f"Drive check network problem ({type(e).__name__})"
+            continue
+        if r.status_code == 200:
+            _SAVED_LOGIN = login
+            return "ready"
+        if r.status_code == 429 or r.status_code >= 500:
+            problem = f"Drive answered temporary HTTP {r.status_code}"
+            continue
+        hint = (" — is the Google Drive API enabled in your Cloud project?"
+                if r.status_code == 403 else "")
+        print(f"⚠ Drive answered HTTP {r.status_code}{hint}")
+        return "invalid"
+    print(f"⚠ {problem} — saved login will retry automatically; no popup.")
     _SAVED_LOGIN = login
-    return True
+    return "offline"
 
 
 _login = tuple(_secret(n) for n in _SECRET_NAMES)
-if all(_login) and _activate_saved_login(_login):
+_state = _activate_saved_login(_login) if all(_login) else "invalid"
+if _state == "ready":
     print("✅ Google Drive connected with your saved login — no popup needed.")
+elif _state == "offline":
+    print("⏳ Google could not be reached — your saved login is tried again when needed.")
 else:
     if _SECRET_ERR:
         print("🔑 Saved login not used, so Google will ask for permission:")
@@ -630,8 +684,17 @@ def _token(force=False):
     Return a Google access token: from the saved login if there is one,
     otherwise via the Colab popup + gcloud. force=True after a 401 answer.
     """
+    global _SAVED_LOGIN, _FOLDER_ID_CACHE
     if _SAVED_LOGIN:
-        return _saved_login_token(_SAVED_LOGIN, force)
+        try:
+            return _saved_login_token(_SAVED_LOGIN, force)
+        except _SavedLoginError as e:
+            # Colab can only show its popup from the main thread
+            if (not e.permanent
+                    or threading.current_thread() is not threading.main_thread()):
+                raise
+            print(f"\n{Y}⚠ {e} — using the Google popup instead.{X}")
+            _SAVED_LOGIN = _FOLDER_ID_CACHE = None     # account may differ
     _colab_auth()
     err = None
     for _ in range(2):
@@ -3310,6 +3373,7 @@ def manual_edit_and_upload():
 # ══════════════════════════════════════════════════════════════════════
 def one_time_login():
     """[7] Create a refresh token so later runs need no Google popup."""
+    global _FOLDER_ID_CACHE
     print(f"\n{M}{'═' * 68}{X}")
     print(f"  {M}🔑 [7] ONE-TIME GOOGLE LOGIN{X}")
     print(f"  {D}Needs GD_CLIENT_ID and GD_CLIENT_SECRET (OAuth client, type "
@@ -3340,7 +3404,8 @@ def one_time_login():
         "scope": _OAUTH_SCOPE, "access_type": "offline", "prompt": "consent",
         "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
     })
-    print(f"\n  {W}1.{X} Open this link and allow access:\n\n{link}\n")
+    print(f"\n  {W}1.{X} Open this link. When Google asks, choose the account whose "
+          f"Drive should receive the uploads:\n\n{link}\n")
     print(f"  {W}2.{X} The browser then shows {Y}\"This site can't be reached\"{X}. "
           f"That is normal.")
     print(f"  {W}3.{X} Copy the FULL address of that page (http://127.0.0.1:53682/?...) "
@@ -3375,21 +3440,42 @@ def one_time_login():
         print(f"  {R}✘ Login failed: "
               f"{data.get('error_description') or data.get('error') or r.status_code}{X}")
         return
-    if not _activate_saved_login((cid, csec, refresh)):
+    state = _activate_saved_login((cid, csec, refresh))
+    if state == "invalid":
         return
+    _FOLDER_ID_CACHE = None          # the new login may be another account
+    done = (f"{G}✔ Login works.{X}" if state == "ready" else
+            f"{Y}⚠ Login created, but Drive could not be checked just now.{X}")
 
-    print(f"  {G}✔ Login works.{X} Save this value in Colab Secrets as "
+    print(f"  {done} Save this value in Colab Secrets as "
           f"{Y}GD_REFRESH_TOKEN{X} and turn on 'Notebook access':\n\n{refresh}\n")
     print(f"  {R}⚠ Private: it opens your whole Drive. Never share it or put it "
           f"on GitHub.{X}")
-    input("  Press Enter AFTER saving — the value is then cleared from the screen. ")
+    verified = False
+    while not verified:
+        input("  Press Enter AFTER saving — the value is then cleared from the screen. ")
+        verified = _secret("GD_REFRESH_TOKEN") == refresh
+        if not verified:
+            why = _SECRET_ERR.get("GD_REFRESH_TOKEN", "does not match the value above")
+            print(f"  {Y}⚠ GD_REFRESH_TOKEN {why}.{X}")
+            if input("  Fix it, then type R to check again (Enter = skip): "
+                     ).strip().lower() != "r":
+                break
     try:
         from IPython.display import clear_output
         clear_output()
     except Exception:
         print("\033[2J\033[H", end="")
-    print(f"{G}✔ Done. Next time the script connects without a popup.{X}\n"
-          f"{Y}If you can still see the value above, clear this cell's output.{X}")
+    if verified and _secret("GD_CLIENT_ID") == cid and _secret("GD_CLIENT_SECRET") == csec:
+        print(f"{G}✔ Done. Next time the script connects without a popup.{X}")
+    else:
+        print(f"{Y}⚠ The login works in this session, but not all three values are "
+              f"saved in Colab Secrets yet:{X}")
+        for name, value in zip(_SECRET_NAMES, (cid, csec, refresh)):
+            ok = _secret(name) == value
+            print(f"   {'✔' if ok else '✘'} {name}")
+        print(f"{Y}The popups come back next time until all three are saved.{X}")
+    print(f"{Y}If you can still see the value above, clear this cell's output.{X}")
 
 
 # ══════════════════════════════════════════════════════════════════════
