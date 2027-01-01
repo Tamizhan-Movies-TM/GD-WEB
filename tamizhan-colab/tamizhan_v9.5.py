@@ -36,14 +36,24 @@ _OAUTH_SCOPE  = "https://www.googleapis.com/auth/drive"
 _SAVED_LOGIN  = None            # (id, secret, refresh token) once it works
 _SAVED_TOKEN  = ["", 0.0]       # [access token, use until]
 _SAVED_LOCK   = threading.Lock()
+_SECRET_ERR   = {}              # secret name → why it could not be read
 
 
 def _secret(name):
-    """Read one Colab Secret. Returns "" when missing or access is off."""
+    """Read one Colab Secret. Returns "" on failure (reason in _SECRET_ERR)."""
+    _SECRET_ERR.pop(name, None)
     try:
         from google.colab import userdata
-        return (userdata.get(name) or "").strip()
-    except Exception:
+        value = (userdata.get(name) or "").strip()
+        if not value:
+            _SECRET_ERR[name] = "is empty"
+        return value
+    except Exception as e:
+        kind = type(e).__name__
+        _SECRET_ERR[name] = {
+            "SecretNotFoundError": "is missing — add it in Colab Secrets (🔑)",
+            "NotebookAccessError": "is blocked — turn on 'Notebook access' for it",
+        }.get(kind, f"could not be read ({kind})")
         return ""
 
 
@@ -104,6 +114,10 @@ _login = tuple(_secret(n) for n in _SECRET_NAMES)
 if all(_login) and _activate_saved_login(_login):
     print("✅ Google Drive connected with your saved login — no popup needed.")
 else:
+    if _SECRET_ERR:
+        print("🔑 Saved login not used, so Google will ask for permission:")
+        for _n, _why in _SECRET_ERR.items():
+            print(f"   ✘ {_n} {_why}")
     try:
         from google.colab import drive as _drv
         if not os.path.ismount("/content/drive"):
@@ -3266,7 +3280,9 @@ def one_time_login():
     if cid and csec:
         print(f"  {G}✔ Client ID and secret found in Colab Secrets.{X}")
     else:
-        print(f"  {Y}Not found in Colab Secrets (or 'Notebook access' is off).{X}")
+        for name in ("GD_CLIENT_ID", "GD_CLIENT_SECRET"):
+            if name in _SECRET_ERR:
+                print(f"  {Y}✘ {name} {_SECRET_ERR[name]}{X}")
         cid  = cid  or input("  Client ID (Enter = cancel): ").strip()
         csec = csec or (getpass.getpass("  Client secret (hidden): ").strip() if cid else "")
     if not cid or not csec:
