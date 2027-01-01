@@ -499,6 +499,13 @@ class LiveBar:
             self.done = self._lb = n
             self._lt  = time.time()
 
+    def advance_to(self, n):
+        """Move forward to n completed bytes, so speed and ETA are shown."""
+        if n < self.done:
+            self.set_done(n)
+        else:
+            self.update(n - self.done)
+
     def _loop(self):
         while self._alive:
             self._draw()
@@ -1049,7 +1056,7 @@ def _upload_chunks(local_tmp, upload_url, file_size, label, tok):
                         sent = off
                 else:
                     fails = 0
-                bar.set_done(sent)
+                bar.advance_to(sent)
         bar.finish(False)
         print(f"  {R}✘ Upload failed: {err or 'no progress'}{X}")
         return False
@@ -1592,7 +1599,7 @@ def _run_remux(src, tmp, sorted_audio, eng_subs, engine,
         for line in proc.stdout:
             m = re.search(r"Progress:\s*(\d+)%", line)
             if m:
-                bar.set_done(fsize * int(m.group(1)) // 100)
+                bar.advance_to(fsize * int(m.group(1)) // 100)
             elif line.strip():
                 lines.append(line.strip())
         proc.wait()
