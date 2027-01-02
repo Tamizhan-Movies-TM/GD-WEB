@@ -1975,7 +1975,7 @@ def _drive_download(fid, dest, size, phase="⬇ DL→Local"):
             if real > 0:
                 bar.total = real
                 try:
-                    _parallel_dl(get, part, real, bar, fid)
+                    _parallel_polite(get, part, real, bar, fid)
                     done = True
                 except _RangeRejected as e:
                     print(f"\n  {Y}⚠ {e} — switching to single stream.{X}")
@@ -2085,6 +2085,10 @@ class _RangeRejected(RuntimeError):
     """Server did not honour a Range request (fall back to one stream)."""
 
 
+class _TooBusy(RuntimeError):
+    """HTTP 429/503: too many connections. What is downloaded so far is kept."""
+
+
 def _part_state(part):
     """Path of the small JSON file that records which bytes of a .part are real."""
     part = Path(part)
@@ -2158,6 +2162,8 @@ def _parallel_dl(get, part, size, bar, key, n_conn=THREADS):
                     code = r.status_code
                     if code in (408, 429, 500, 502, 503, 504) and fails + 1 < MAX_RETRY:
                         raise RuntimeError(f"HTTP {code}")
+                    if code in (429, 503):
+                        raise _TooBusy(f"HTTP {code}, too many connections")
                     # Anything but 206 would put wrong bytes at this offset
                     if code != 206:
                         raise _RangeRejected(f"HTTP {code} for a Range request")
@@ -2182,7 +2188,7 @@ def _parallel_dl(get, part, size, bar, key, n_conn=THREADS):
                     r.close()
                 if seg[0] <= end:
                     raise RuntimeError("connection closed early")
-            except _RangeRejected:
+            except (_RangeRejected, _TooBusy):
                 raise
             except Exception as e:
                 fails = 1 if seg[0] > start else fails + 1
@@ -2190,7 +2196,7 @@ def _parallel_dl(get, part, size, bar, key, n_conn=THREADS):
                     raise RuntimeError(f"bytes {seg[0]}-{end}: {e}") from e
                 cancel.wait(fails * 2)
 
-    ex = ThreadPoolExecutor(max_workers=len(segs))
+    ex = ThreadPoolExecutor(max_workers=max(1, min(n_conn, len(segs))))
     try:
         for fut in as_completed([ex.submit(work, s) for s in segs if s[0] <= s[1]]):
             fut.result()
@@ -2236,6 +2242,20 @@ def _stream_dl(get, dst, bar):
             time.sleep(attempt)
 
 
+def _parallel_polite(get, part, size, bar, key):
+    """_parallel_dl that goes on with fewer connections when the server is busy."""
+    for n, fewer in ((THREADS, STREAM_CONNS), (STREAM_CONNS, 2), (2, 1), (1, 0)):
+        try:
+            return _parallel_dl(get, part, size, bar, key, n)
+        except _TooBusy as e:
+            if not fewer:
+                if bar.done:                   # keep it: the same link resumes
+                    raise
+                raise _RangeRejected(str(e)) from e
+            print(f"\n  {Y}⚠ {e} — going on with {fewer}...{X}")
+            time.sleep(3)
+
+
 def _url_download(url, part, size, parallel, bar):
     """
     Parallel Range → fewer connections → single stream.
@@ -2247,9 +2267,9 @@ def _url_download(url, part, size, parallel, bar):
 
     if parallel and size > 0:
         key = hashlib.md5(url.encode()).hexdigest()
-        for n in (THREADS, STREAM_CONNS):
+        for dl in (_parallel_polite, lambda *a: _parallel_dl(*a, STREAM_CONNS)):
             try:
-                _parallel_dl(get, part, size, bar, key, n)
+                dl(get, part, size, bar, key)
                 return
             except _RangeRejected as e:
                 _discard_part(part)
