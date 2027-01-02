@@ -1081,7 +1081,7 @@ def _name_quality(fp):
         return f"4K {hdr or 'SDR'} - 2160p HQ", codec
     res = next((name for name, mw, mh in (("1440p", 2400, 1300), ("1080p", 1700, 1000),
                                           ("720p", 1100, 700), ("480p", 700, 400))
-                if w >= mw or h >= mh), f"{h}p" if h else "")
+                if w >= mw or h >= mh), "")      # smaller: no number, as in "HDRip - AVC"
     return f"{res} {hdr}".strip(), codec
 
 
@@ -1178,6 +1178,26 @@ def _auto_name(local, old):
         return old
 
 
+def _rename_drive_file(fid, local, old):
+    """Rename a Drive file whose content needs no change. True if renamed."""
+    new = _auto_name(Path(local), old)
+    if new == old:
+        return False
+    try:
+        r = _SESSION.patch(
+            f"https://www.googleapis.com/drive/v3/files/{fid}",
+            params={"supportsAllDrives": "true"},
+            headers={"Authorization": f"Bearer {_token()}"},
+            json={"name": new}, timeout=30)
+        if r.status_code == 200:
+            print(f"  {G}✔ Renamed on Drive.{X}")
+            return True
+        print(f"  {Y}⚠ Could not rename it on Drive (HTTP {r.status_code}).{X}")
+    except Exception as e:
+        print(f"  {Y}⚠ Could not rename it on Drive ({e}).{X}")
+    return False
+
+
 def _set_rename(text, typed=False):
     """Use the title, source... in `text` for the files of this run."""
     global _RENAME
@@ -1190,8 +1210,11 @@ def _set_rename(text, typed=False):
     return _RENAME
 
 
-def _ask_rename():
-    """[1] One question before the downloads, so the queue runs alone."""
+def _ask_rename(drive=False):
+    """
+    [1] One question before the downloads, so the queue runs alone.
+    [4] [5] (drive=True) the files have names already: Enter keeps them.
+    """
     global _RENAME
     print(f"\n  {C}✎ Auto-rename{X}  {D}quality, codec, audio, size and subtitles are read "
           f"from each file{X}")
@@ -1200,12 +1223,18 @@ def _ask_rename():
     print(f"     {Y}Marsupilami (2026) AMZN WEB-DL{X}")
     print(f"  {D}If the link has no episode number, type it too: ...(2023) S01 EP05 TRUE WEB-DL{X}")
     print(f"  {D}(with several links: EP05, EP06, EP07... in the order of the links){X}")
-    print(f"  {D}Enter = take them from each file's own name · n = keep the names{X}")
+    if drive:
+        print(f"  {W}Enter = keep the names{X}{D} · y = take title, year and source from each "
+              f"file's own name{X}")
+    else:
+        print(f"  {D}Enter = take them from each file's own name · n = keep the names{X}")
     while True:
-        text = _input("  Title: ").strip()
-        if text.lower() in ("n", "no", "0"):
+        text = _input("  Rename too? Title: " if drive else "  Title: ").strip()
+        if text.lower() in ("n", "no", "0") or (drive and not text):
             _RENAME = None
             return
+        if drive and text.lower() in ("y", "yes"):
+            text = ""
         plan = _set_rename(text, typed=True)
         if not text or plan["title"]:
             break
@@ -1232,7 +1261,8 @@ def _ask_rename_zip(folder_name):
 # ══════════════════════════════════════════════════════════════════════
 #  DRIVE UPLOAD  (resumable API — Maximum Speed)
 # ══════════════════════════════════════════════════════════════════════
-def _start_resumable_session(tok, mime, file_size, file_name, file_id, folder_id):
+def _start_resumable_session(tok, mime, file_size, file_name, file_id, folder_id,
+                             new_name=None):
     """
     Initiate a Drive resumable upload session. Returns the upload URL or None.
     Network drops and temporary server errors are retried, never raised.
@@ -1241,7 +1271,7 @@ def _start_resumable_session(tok, mime, file_size, file_name, file_id, folder_id
         url    = (f"https://www.googleapis.com/upload/drive/v3/files/{file_id}"
                   f"?uploadType=resumable&supportsAllDrives=true")
         method = _SESSION.patch
-        meta   = {}
+        meta   = {"name": new_name} if new_name else {}
     else:
         if not folder_id:
             return None
@@ -1444,8 +1474,9 @@ def _upload_to_drive(local_tmp, drive_fp, known_fid=None, dest_folder_id=None):
     """
     local_tmp = Path(local_tmp)
     drive_fp  = Path(drive_fp)
-    if not known_fid:                          # a replaced file keeps its name
-        drive_fp = drive_fp.with_name(_auto_name(local_tmp, drive_fp.name))
+    old_name  = drive_fp.name                  # menus 4 and 5: only if asked for
+    drive_fp  = drive_fp.with_name(_auto_name(local_tmp, old_name))
+    new_name  = drive_fp.name if known_fid and drive_fp.name != old_name else None
     file_size = local_tmp.stat().st_size
     label     = drive_fp.stem[:26]
     mime      = _MIME_MAP.get(local_tmp.suffix.lower(), "application/octet-stream")
@@ -1496,7 +1527,7 @@ def _upload_to_drive(local_tmp, drive_fp, known_fid=None, dest_folder_id=None):
             pass                    # Drive then keeps two files with one name
 
     upload_url = _start_resumable_session(
-        tok, mime, file_size, name, known_fid, folder_id
+        tok, mime, file_size, name, known_fid, folder_id, new_name
     )
     if not upload_url:
         return fallback()
@@ -2646,6 +2677,8 @@ def auto_fix_v6(fp, known_fid=None, drive_dest=None,
             if res:
                 print(f"  {G}✔ Fix complete (no remux)!{X}  {Y}{drive_fp.name[:55]}{X}")
             return res
+        if known_fid and _rename_drive_file(known_fid, fp, drive_fp.name):
+            return "renamed"
         print(f"  {G}✔ Fix complete (no remux)!{X}  {Y}{drive_fp.name[:55]}{X}")
         return "unchanged"
     else:
@@ -3173,6 +3206,11 @@ def gdrive_clone_to_colab():
         return
 
     print(f"\n{G}✔ {len(raw_urls)} URL(s) queued.{X}\n{'─' * 68}\n")
+    try:
+        _ask_rename(drive=True)
+    except (EOFError, KeyboardInterrupt):
+        return
+    nth = 0
 
     try:
         tok = _token()
@@ -3263,6 +3301,9 @@ def gdrive_clone_to_colab():
         t_start  = time.time()
 
         for idx, fi in enumerate(video_files):
+            if _RENAME:                        # counted here, also when a file fails
+                _RENAME.update(alone=len(raw_urls) == len(video_files) == 1, nth=nth)
+            nth += 1
             fname      = fi["name"]
             fsize      = fi["size"]
             src_fid    = fi["fid"]
@@ -3297,6 +3338,7 @@ def gdrive_clone_to_colab():
                 ok_count += 1
                 print({
                     "copy":      f"  {Y}✔ Done — original unchanged, copy saved in {FOLDER}{X}",
+                    "renamed":   f"  {G}✔ Done — already correct, only the name changed.{X}",
                     "unchanged": f"  {G}✔ Done — already correct, nothing to change.{X}",
                 }.get(success, f"  {G}✔ Done — Drive file patched in-place.{X}"))
             else:
@@ -3370,8 +3412,15 @@ def auto_fix_smart():
         else:
             print(f"  {R}⚠ Could not parse Drive ID — skipped: {raw[:60]}{X}")
 
+    if not folder_entries and not file_entries:
+        return
+    try:
+        _ask_rename(drive=True)
+    except (EOFError, KeyboardInterrupt):
+        return
     print()
     ok = fail = skip = 0
+    nth = 0
 
     # ── Process folders ────────────────────────────────────────────────
     for folder_fid in folder_entries:
@@ -3404,6 +3453,9 @@ def auto_fix_smart():
         print(f"\n{'─' * 68}\n")
 
         for i, it in enumerate(items):
+            if _RENAME:                        # counted here, also when a file fails
+                _RENAME.update(alone=False, nth=nth)
+            nth += 1
             fid   = it["id"]
             fname = it["name"]
             size  = int(it.get("size", 0))
@@ -3436,6 +3488,9 @@ def auto_fix_smart():
         print(f"  {C}🎬 Processing {len(file_entries)} file(s)...{X}\n{'─' * 68}\n")
 
         for i, (url, fid) in enumerate(file_entries):
+            if _RENAME:                        # counted here, also when a file fails
+                _RENAME.update(alone=len(raw_urls) == 1, nth=nth)
+            nth += 1
             print(f"{W}[{i + 1}/{len(file_entries)}]{X}  {C}{fid}{X}")
             try:
                 tok    = _token()
@@ -3805,8 +3860,8 @@ def main_menu():
   {G}[1]{X} 📥  Download → Auto-Rename → Auto-Fix → Upload to Drive  {D}(paste any direct URL & CDN URL){X}
   {G}[2]{X} 📦  Direct ZIP file URL → Download → Extract → Auto-Rename → Auto-Fix → Upload to Drive  {D}(paste any direct ZIP URL){X}
   {G}[3]{X} 🗃️  G-Drive ZIP file Extractor → Auto-Rename → Auto-Fix → Upload to Drive  {D}(paste G-Drive ZIP share URL){X}
-  {G}[4]{X} ♻️  GDrive Clone to Colab → Auto-Remux → PATCH back to Drive  {D}(folder or file URL — in-place){X}
-  {G}[5]{X} 🤖  Auto-Fix via Drive URL — Folder or File(s)  {D}(paste any Drive folder/file URL){X}
+  {G}[4]{X} ♻️  GDrive Clone to Colab → Auto-Remux → PATCH back to Drive  {D}(folder or file URL — in-place, can rename too){X}
+  {G}[5]{X} 🤖  Auto-Fix via Drive URL — Folder or File(s)  {D}(paste any Drive folder/file URL, can rename too){X}
   {G}[6]{X} ✏️  Manual Edit Tracks → Remux → Upload  {D}(edit audio+sub title & lang before remux){X}
   {G}[7]{X} 🔑  One-time Google login  {D}(set up once — no popup on later runs){X}
   {G}[0]{X} ⏻  Exit
