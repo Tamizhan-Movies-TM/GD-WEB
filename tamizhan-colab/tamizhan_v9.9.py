@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
@@ -1220,8 +1221,9 @@ def _ask_rename(drive=False):
     [4] [5] (drive=True) the files have names already: Enter keeps them.
     """
     global _RENAME
-    print(f"\n  {C}✎ Auto-rename{X}  {D}quality, codec, audio, size and subtitles are read "
-          f"from each file{X}")
+    if drive:
+        print(f"\n  {C}✎ Auto-rename{X}  {D}quality, codec, audio, size and subtitles are "
+              f"read from each file{X}")
     print(f"  {D}Type title, year, season and source, for example:{X}")
     print(f"     {Y}Love Me Love My Voice (2023) S01 TRUE WEB-DL UNTOUCHED{X}")
     print(f"     {Y}Marsupilami (2026) AMZN WEB-DL{X}")
@@ -1248,6 +1250,39 @@ def _ask_rename(drive=False):
             "  Source, for example NF WEB-DL (Enter = from the file name): "))
         plan["source"]    = src["source"]
         plan["untouched"] = plan["untouched"] or src["untouched"]
+
+
+def _plan_links(urls):
+    """
+    [1] The rename plan of each link. A name with title, year and source (and
+    the episode of a series) needs no question; only the others are asked for.
+    """
+    print(f"\n  {C}✎ Auto-rename{X}")
+    auto, unclear = dict(_set_rename("", typed=True)), []
+    for i, url in enumerate(urls):
+        fid  = _extract_fid(url) if _GOOGLE_URL.match(url) else None
+        name = (_get_fname(fid) if fid else _link_name(url)) or ""
+        t    = _read_title(Path(name).stem)
+        lack = [k for k in ("title", "year", "source") if not t[k]]
+        if t["season"] and t["episode"] == "":
+            lack.append("episode")
+        elif t["episode"] and not t["season"]:
+            lack.append("season")
+        if lack:
+            unclear.append(i)
+            print(f"  {Y}⚠ [{i + 1}] {name[:60]}  (missing: {', '.join(lack)}){X}")
+        else:
+            print(f"  {G}✔ [{i + 1}] {t['title']} ({t['year']})"
+                  + (f" S{t['season']}" if t["season"] else "")
+                  + (f" EP{t['episode']}" if t["episode"] else "") + f" {t['source']}{X}")
+    plans = [auto] * len(urls)
+    if unclear:
+        if len(unclear) < len(urls):
+            print(f"  {D}What you type is used only for the links with ⚠.{X}")
+        _ask_rename()
+        for nth, i in enumerate(unclear):      # several links count up in their order
+            plans[i] = _RENAME and {**_RENAME, "alone": len(unclear) == 1, "nth": nth}
+    return plans
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -2404,6 +2439,7 @@ def _url_download(url, part, size, parallel, bar):
     _stream_dl(get, part, bar)
 
 
+@lru_cache(maxsize=None)
 def _link_name(url):
     """
     File name for a download link. When the link itself has none (only a code),
@@ -2997,6 +3033,7 @@ def _manual_edit_all_tracks(audio_tracks, sub_tracks):
 # ══════════════════════════════════════════════════════════════════════
 def run_fix_and_upload(first_url=None):
     """[1] Also used for a link pasted at the main menu (first_url)."""
+    global _RENAME
     if not _install_tools():
         return
 
@@ -3029,15 +3066,14 @@ def run_fix_and_upload(first_url=None):
 
     print(f"\n  {G}✔ {len(urls)} URL(s) queued.{X}")
     try:
-        _ask_rename()
+        plans = _plan_links(urls)
     except (EOFError, KeyboardInterrupt):
         return
     print(f"{'─' * 68}\n")
     ok = fail = 0
 
     for i, url in enumerate(urls):
-        if _RENAME:
-            _RENAME.update(alone=len(urls) == 1, nth=i)
+        _RENAME = plans[i]
         local_path, drive_path = _download_external(url, i, len(urls))
         if local_path is None:
             fail += 1
