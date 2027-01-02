@@ -1101,13 +1101,14 @@ def _audio_detail(s):
     return f"{name} {ch}{atmos}".strip()
 
 
-def _name_audio(fp):
+def _name_audio(fp, quiet=False):
     """"[Tamil + Telugu] - (AAC 2.0)", in the order of LANG_ORDER."""
     langs = {}
     for s in _probe(fp, "a"):
         code = _norm_lang(s.get("tags", {}).get("language", "und"))
         if code == "und":
-            print(f"  {Y}ℹ An audio track has no language — it is not in the name.{X}")
+            if not quiet:
+                print(f"  {Y}ℹ An audio track has no language — it is not in the name.{X}")
             continue
         det = langs.setdefault(code, [])
         one = _audio_detail(s)
@@ -1126,6 +1127,96 @@ def _name_audio(fp):
     if len(groups) == 1:
         return f"[{' + '.join(groups[0][0])}] - ({groups[0][1]})"
     return "[" + " + ".join(f"{' + '.join(n)} ({d})" for n, d in groups) + "]"
+
+
+def _name_size(size):
+    return (f"{size / 2**30:.1f}".removesuffix(".0") + "GB" if size >= 2**30
+            else f"{round(size / 2**20)}MB")
+
+
+def _auto_folder(extract_dir, zip_name):
+    """
+    Folder name for one ZIP, read from the videos in it:
+      series: Name (2022) S01 EP (01-08) HQ HDRip - 1080p - AVC - [...] - (...) - 9GB - ESub
+      movie:  Name (2026)
+    The ZIP's own name is used when the title, year or episodes are unclear.
+    """
+    plain = _safe_local(re.sub(r"\.(zip|rar|7z)$", "", zip_name, flags=re.I))
+    try:
+        plan = _RENAME or {}
+        zipn = _read_title(plain)
+        src  = plan if plan.get("title") else zipn
+        if not src["title"] or not src["year"]:
+            return plain
+        exts  = {".mkv", ".mp4", ".avi", ".mov", ".ts", ".m4v", ".webm"}
+        files = sorted(f for f in Path(extract_dir).rglob("*")
+                       if f.is_file() and f.suffix.lower() in exts)
+        own    = [_read_title(f.stem) for f in files]
+        head   = f"{src['title']} ({src['year']})"
+        season = src["season"] or zipn["season"]
+        if not season:                         # a movie; several movies = a collection
+            return head if len(files) == 1 else plain
+        if (not files or any(not o["episode"] for o in own)
+                or any(o["season"] not in ("", season) for o in own)):
+            return plain
+
+        nums, runs = sorted({int(o["episode"]) for o in own}), []
+        for n in nums:                         # a missing episode shows: (01-03, 05-08)
+            if runs and n == runs[-1][1] + 1:
+                runs[-1][1] = n
+            else:
+                runs.append([n, n])
+        eps = ", ".join(f"{a:02d}" if a == b else f"{a:02d}-{b:02d}" for a, b in runs)
+
+        def details(f):
+            subs = {_norm_lang(x.get("tags", {}).get("language", "und")) for x in _probe(f, "s")}
+            return (*_name_quality(f), _name_audio(f, quiet=True), "eng" in subs)
+
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            found = list(ex.map(details, files))
+        quality, codec, audio, esub = max(found, key=found.count)     # what most have
+        if len(set(found)) > 1:
+            print(f"  {Y}ℹ The episodes are not all alike — the folder name shows what "
+                  f"most of them have.{X}")
+        source = plan.get("source") or zipn["source"] or own[0]["source"]
+        parts  = [source, quality, codec,
+                  "UNTOUCHED" if plan.get("untouched") or zipn["untouched"] else "",
+                  audio, _name_size(sum(f.stat().st_size for f in files)),
+                  "ESub" if esub else ""]
+        return f"{head} S{season} EP ({eps}) {' - '.join(x for x in parts if x)}"
+    except Exception as e:
+        print(f"  {Y}⚠ Folder auto-name skipped ({e}) — using the ZIP's name.{X}")
+        return plain
+
+
+def _zip_folder(extract_dir, zip_name, typed, parent_id, made):
+    """[2] [3] Folder of this ZIP: the typed plan or the ZIP's name decides."""
+    if _RENAME and not typed:
+        _set_rename(re.sub(r"\.(zip|rar|7z)$", "", zip_name, flags=re.I))
+    name = _auto_folder(extract_dir, zip_name)
+    print(f"  {G}✎ Folder:{X} {Y}{name}{X}")
+    if name not in made:
+        made[name] = _create_drive_folder(name, parent_id, _token())
+    return name, made[name]
+
+
+def _ask_zip_names(n_zips):
+    """
+    [2] [3] Ask for the folder name. Returns (name, typed title?), name = ""
+    for an automatic folder per ZIP, or None when cancelled.
+    """
+    print(f"\n  {C}New Drive folder{X}")
+    print(f"  {W}Enter = automatic{X}{D}: named from the videos"
+          f"{', one folder for each ZIP' if n_zips > 1 else ''} · or type a name · 0 = cancel{X}")
+    name = _input("  Folder name: ").strip()
+    if name.lower() in ("0", "back", "cancel", "q", "quit"):
+        return None
+    if name:
+        _ask_rename_zip(name)
+        return name, False
+    print(f"  {D}Is the year or source missing in the ZIP's own name? Then type them below.{X}")
+    _ask_rename(from_zip=True)
+    return "", bool(_RENAME and _RENAME["title"])
 
 
 def _auto_name(local, old):
@@ -1160,9 +1251,7 @@ def _auto_name(local, old):
         source = plan["source"] or own["source"]
         if not source:
             print(f"  {Y}ℹ The source (NF WEB-DL, BluRay...) is not known — left out of the name.{X}")
-        size  = local.stat().st_size
-        size  = (f"{size / 2**30:.1f}".removesuffix(".0") + "GB" if size >= 2**30
-                 else f"{round(size / 2**20)}MB")
+        size  = _name_size(local.stat().st_size)
         subs  = {_norm_lang(s.get("tags", {}).get("language", "und")) for s in _probe(local, "s")}
         head  = f"{title} ({year})" + (f" S{season} EP{own['episode']}" if season else "")
         first = [quality, source] if quality.startswith("4K") and not season else [source, quality]
@@ -1210,7 +1299,7 @@ def _set_rename(text, typed=False):
     return _RENAME
 
 
-def _ask_rename(drive=False):
+def _ask_rename(drive=False, from_zip=False):
     """
     [1] One question before the downloads, so the queue runs alone.
     [4] [5] (drive=True) the files have names already: Enter keeps them.
@@ -1221,13 +1310,15 @@ def _ask_rename(drive=False):
     print(f"  {D}Type title, year, season and source, for example:{X}")
     print(f"     {Y}Love Me Love My Voice (2023) S01 TRUE WEB-DL UNTOUCHED{X}")
     print(f"     {Y}Marsupilami (2026) AMZN WEB-DL{X}")
-    print(f"  {D}If the link has no episode number, type it too: ...(2023) S01 EP05 TRUE WEB-DL{X}")
-    print(f"  {D}(with several links: EP05, EP06, EP07... in the order of the links){X}")
+    if not from_zip:
+        print(f"  {D}If the link has no episode number, type it too: ...(2023) S01 EP05 TRUE WEB-DL{X}")
+        print(f"  {D}(with several links: EP05, EP06, EP07... in the order of the links){X}")
     if drive:
         print(f"  {W}Enter = keep the names{X}{D} · y = take title, year and source from each "
               f"file's own name{X}")
     else:
-        print(f"  {D}Enter = take them from each file's own name · n = keep the names{X}")
+        print(f"  {D}Enter = take them from {'the ZIP' if from_zip else 'each file'}'s own "
+              f"name · n = keep the names{X}")
     while True:
         text = _input("  Rename too? Title: " if drive else "  Title: ").strip()
         if text.lower() in ("n", "no", "0") or (drive and not text):
@@ -2985,15 +3076,14 @@ def direct_zip_downloader():
         return
 
     try:
-        folder_name = _input(
-            f"\n  {W}New Drive folder name  {D}(0 to cancel){W}: {X}"
-        ).strip()
+        asked = _ask_zip_names(len(zip_urls))
     except (EOFError, KeyboardInterrupt):
         return
-    if not folder_name or folder_name in ("0", "back", "cancel", "q", "quit"):
+    if asked is None:
         print(f"  {Y}↩ Cancelled — returning to menu.{X}")
         return
-    _ask_rename_zip(folder_name)
+    folder_name, typed = asked
+    automatic, made    = not folder_name, {}
 
     try:
         tok = _token()
@@ -3006,14 +3096,16 @@ def direct_zip_downloader():
         print(f"  {R}✘ Could not resolve parent folder ID.{X}")
         return
 
-    new_folder_id = _create_drive_folder(folder_name, parent_id, tok)
-    if not new_folder_id:
-        return
+    new_folder_id = None
+    if not automatic:
+        new_folder_id = _create_drive_folder(folder_name, parent_id, tok)
+        if not new_folder_id:
+            return
 
     total_ok = total_fail = 0
 
     for zip_idx, url in enumerate(zip_urls):
-        zip_name = _safe_name(url)
+        zip_name = _link_name(url)
         if not zip_name.lower().endswith(".zip"):
             zip_name = Path(zip_name).stem + ".zip"
         local_zip = Path("/content") / zip_name
@@ -3057,6 +3149,13 @@ def direct_zip_downloader():
             continue
 
         local_zip.unlink(missing_ok=True)
+        if automatic:
+            folder_name, new_folder_id = _zip_folder(
+                extract_dir, zip_name, typed, parent_id, made)
+            if not new_folder_id:
+                shutil.rmtree(extract_dir, ignore_errors=True)
+                total_fail += 1
+                continue
         z_ok, z_fail = _process_video_files_from_dir(
             extract_dir, folder_name, new_folder_id, tok, ask_und=False
         )
@@ -3068,7 +3167,8 @@ def direct_zip_downloader():
 
     print(f"\n{'═' * 68}")
     print(f"  {G}✔ Total uploaded: {total_ok}{X}   {R}✘ Failed: {total_fail}{X}")
-    print(f"  Saved to: {Y}{FOLDER}/{folder_name}{X}")
+    for name in (made if automatic else [folder_name]):
+        print(f"  Saved to: {Y}{FOLDER}/{name}{X}")
     print(f"{'═' * 68}\n")
 
 
@@ -3110,15 +3210,14 @@ def gdrive_zip_extractor():
         return
 
     try:
-        folder_name = _input(
-            f"\n  {W}New Drive folder name  {D}(0 to cancel){W}: {X}"
-        ).strip()
+        asked = _ask_zip_names(len(zip_entries))
     except (EOFError, KeyboardInterrupt):
         return
-    if not folder_name or folder_name in ("0", "back", "cancel", "q", "quit"):
+    if asked is None:
         print(f"  {Y}↩ Cancelled — returning to menu.{X}")
         return
-    _ask_rename_zip(folder_name)
+    folder_name, typed = asked
+    automatic, made    = not folder_name, {}
 
     try:
         tok = _token()
@@ -3131,9 +3230,11 @@ def gdrive_zip_extractor():
         print(f"  {R}✘ Could not resolve parent folder ID.{X}")
         return
 
-    new_folder_id = _create_drive_folder(folder_name, parent_id, tok)
-    if not new_folder_id:
-        return
+    new_folder_id = None
+    if not automatic:
+        new_folder_id = _create_drive_folder(folder_name, parent_id, tok)
+        if not new_folder_id:
+            return
 
     total_ok = total_fail = 0
 
@@ -3162,6 +3263,13 @@ def gdrive_zip_extractor():
             continue
 
         local_zip.unlink(missing_ok=True)
+        if automatic:
+            folder_name, new_folder_id = _zip_folder(
+                extract_dir, fname, typed, parent_id, made)
+            if not new_folder_id:
+                shutil.rmtree(extract_dir, ignore_errors=True)
+                total_fail += 1
+                continue
         z_ok, z_fail = _process_video_files_from_dir(
             extract_dir, folder_name, new_folder_id, tok
         )
@@ -3173,7 +3281,8 @@ def gdrive_zip_extractor():
 
     print(f"\n{'═' * 68}")
     print(f"  {G}✔ Total uploaded: {total_ok}{X}   {R}✘ Failed: {total_fail}{X}")
-    print(f"  Folder: {Y}{FOLDER}/{folder_name}{X}")
+    for name in (made if automatic else [folder_name]):
+        print(f"  Folder: {Y}{FOLDER}/{name}{X}")
     print(f"{'═' * 68}\n")
 
 
