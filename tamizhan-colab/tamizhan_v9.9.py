@@ -1037,7 +1037,7 @@ def _read_title(text):
     Title, year, season, episode and source that a file or folder name really
     says. Missing parts are "". episode is None for a double episode.
     """
-    text = _clean_site_prefix(text)
+    text = re.sub(r"^@\w+[\s._-]+(?=\S)", "", _clean_site_prefix(text))   # "@Channel - "
     if " " not in text:
         text = re.sub(r"[._]+", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
@@ -1065,6 +1065,8 @@ def _read_title(text):
     serv  = serv.group(1) if serv else ""
     if serv.upper().startswith("JIO"):
         serv = "JHS"
+    if kind in ("BluRay", "BR-Rip"):
+        serv = ""                              # "AMZN Telugu" there is only an audio track
     return {
         "title": title, "year": yr.group(1) if yr else "",
         "season": se.group(1).zfill(2) if se else "", "episode": episode,
@@ -1286,7 +1288,8 @@ def _bare_title(name):
     t = _read_title(name)
     if t["title"]:
         return t["title"]
-    text = re.sub(r"[._\s]+", " ", _clean_site_prefix(name)).strip()
+    text = re.sub(r"^@\w+[\s._-]+(?=\S)", "", _clean_site_prefix(name))
+    text = re.sub(r"[._\s]+", " ", text).strip()
     end  = _TITLE_END.search(text)
     serv = _SERVICE.search(text)
     cut  = min([m.start() for m in (end, serv) if m] or [0])
