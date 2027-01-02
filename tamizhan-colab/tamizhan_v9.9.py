@@ -1180,6 +1180,8 @@ def _auto_name(local, old):
             why = "no episode number"
         elif own["episode"] and not season:
             why = "no season number"
+        elif plan.get("sure") and not (plan["source"] or own["source"]):
+            why = "no source such as NF WEB-DL or BluRay"
         if why:
             print(f"  {Y}ℹ Name kept ({why}): {old}{X}")
             return old
@@ -1244,34 +1246,28 @@ def _set_rename(text, typed=False):
     return _RENAME
 
 
-def _ask_rename(drive=False):
+def _rename_self(folder=""):
     """
-    [1] One question before the downloads, so the queue runs alone.
-    [4] [5] (drive=True) the files have names already: Enter keeps them.
+    [4] [5] No question: each file is named from its own name. A series folder
+    such as "Show (2023) S01 NF WEB-DL" gives what its episodes do not say.
     """
+    plan = _set_rename(folder)
+    if not plan["season"]:                     # a folder with movies says nothing about them
+        plan = _set_rename("")
+    plan["sure"] = True                        # without a source the old name stays
+
+
+def _ask_rename():
+    """[1] One question before the downloads, so the queue runs alone."""
     global _RENAME
-    if drive:
-        print(f"\n  {C}✎ Auto-rename{X}  {D}quality, codec, audio, size and subtitles are "
-              f"read from each file{X}")
-    if drive:
-        print(f"  {D}Type title, year, season and source, for example:{X}")
-        print(f"     {Y}Love Me Love My Voice (2023) S01 TRUE WEB-DL UNTOUCHED{X}")
-        print(f"     {Y}Marsupilami (2026) AMZN WEB-DL{X}")
-    else:
-        print(f"  {D}Type title, year and source, for example: "
-              f"{X}{Y}Movie Name (Year) NF WEB-DL{X}")
-    if drive:
-        print(f"  {W}Enter = keep the names{X}{D} · y = take title, year and source from each "
-              f"file's own name{X}")
-    else:
-        print(f"  {D}Enter = take them from each file's own name · n = keep the names{X}")
+    print(f"  {D}Type title, year and source, for example: "
+          f"{X}{Y}Movie Name (Year) NF WEB-DL{X}")
+    print(f"  {D}Enter = take them from each file's own name · n = keep the names{X}")
     while True:
-        text = _input("  Rename too? Title: " if drive else "  Title: ").strip()
-        if text.lower() in ("n", "no", "0") or (drive and not text):
+        text = _input("  Title: ").strip()
+        if text.lower() in ("n", "no", "0"):
             _RENAME = None
             return
-        if drive and text.lower() in ("y", "yes"):
-            text = ""
         plan = _set_rename(text, typed=True)
         if not text or plan["title"]:
             break
@@ -3493,11 +3489,6 @@ def gdrive_clone_to_colab():
         return
 
     print(f"\n  {G}✔ {len(raw_urls)} URL(s) queued.{X}\n{'─' * 68}\n")
-    try:
-        _ask_rename(drive=True)
-    except (EOFError, KeyboardInterrupt):
-        return
-    nth = 0
 
     try:
         tok = _token()
@@ -3545,6 +3536,7 @@ def gdrive_clone_to_colab():
         item_mime = meta.get("mimeType", "")
         item_size = int(meta.get("size", 0))
         is_folder = item_mime == "application/vnd.google-apps.folder"
+        _rename_self(item_name if is_folder else "")
         print(f"  {G}✔ {item_name}{X}  "
               f"{D}({'folder' if is_folder else _fmt_size(item_size)}){X}")
 
@@ -3588,9 +3580,6 @@ def gdrive_clone_to_colab():
         t_start  = time.time()
 
         for idx, fi in enumerate(video_files):
-            if _RENAME:                        # counted here, also when a file fails
-                _RENAME.update(alone=len(raw_urls) == len(video_files) == 1, nth=nth)
-            nth += 1
             fname      = fi["name"]
             fsize      = fi["size"]
             src_fid    = fi["fid"]
@@ -3701,18 +3690,14 @@ def auto_fix_smart():
 
     if not folder_entries and not file_entries:
         return
-    try:
-        _ask_rename(drive=True)
-    except (EOFError, KeyboardInterrupt):
-        return
     print()
     ok = fail = skip = 0
-    nth = 0
 
     # ── Process folders ────────────────────────────────────────────────
     for folder_fid in folder_entries:
         print(f"\n{C}{'─' * 68}{X}")
         print(f"  {C}📂 Folder ID: {folder_fid}{X}")
+        _rename_self((_drive_meta(folder_fid) or {}).get("name", ""))
         try:
             tok   = _token()
             items = _list_videos_in_drive_folder(folder_fid, tok)
@@ -3740,9 +3725,6 @@ def auto_fix_smart():
         print(f"\n{'─' * 68}\n")
 
         for i, it in enumerate(items):
-            if _RENAME:                        # counted here, also when a file fails
-                _RENAME.update(alone=False, nth=nth)
-            nth += 1
             fid   = it["id"]
             fname = it["name"]
             size  = int(it.get("size", 0))
@@ -3773,11 +3755,9 @@ def auto_fix_smart():
     if file_entries:
         print(f"\n{C}{'─' * 68}{X}")
         print(f"  {C}🎬 Processing {len(file_entries)} file(s)...{X}\n{'─' * 68}\n")
+        _rename_self()
 
         for i, (url, fid) in enumerate(file_entries):
-            if _RENAME:                        # counted here, also when a file fails
-                _RENAME.update(alone=len(raw_urls) == 1, nth=nth)
-            nth += 1
             print(f"{W}[{i + 1}/{len(file_entries)}]{X}  {C}{fid}{X}")
             try:
                 tok    = _token()
@@ -4147,8 +4127,8 @@ def main_menu():
   {G}[1]{X} 📥  Download → Auto-Rename → Auto-Fix → Upload to Drive  {D}(paste any direct URL & CDN URL){X}
   {G}[2]{X} 📦  Direct ZIP file URL → Download → Extract → Auto-Rename → Auto-Fix → Upload to Drive  {D}(paste any direct ZIP URL){X}
   {G}[3]{X} 🗃️  G-Drive ZIP file Extractor → Auto-Rename → Auto-Fix → Upload to Drive  {D}(paste G-Drive ZIP share URL){X}
-  {G}[4]{X} ♻️  GDrive Clone to Colab → Auto-Remux → PATCH back to Drive  {D}(folder or file URL — in-place, can rename too){X}
-  {G}[5]{X} 🤖  Auto-Fix via Drive URL — Folder or File(s)  {D}(paste any Drive folder/file URL, can rename too){X}
+  {G}[4]{X} ♻️  GDrive Clone to Colab → Auto-Remux → PATCH back to Drive  {D}(folder or file URL — in-place, renames too){X}
+  {G}[5]{X} 🤖  Auto-Fix via Drive URL — Folder or File(s)  {D}(paste any Drive folder/file URL, renames too){X}
   {G}[6]{X} ✏️  Manual Edit Tracks → Remux → Upload  {D}(edit audio+sub title & lang before remux){X}
   {G}[7]{X} 🔑  One-time Google login  {D}(set up once — no popup on later runs){X}
   {G}[0]{X} ⏻  Exit
