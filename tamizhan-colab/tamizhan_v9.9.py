@@ -2,7 +2,7 @@
 # ║   TAMIZHAN MOVIES — ULTRA DOWNLOADER + AUTO-FIX  v9.9                ║
 # ║   Menu [1] Download→Fix→Upload  [2] Direct ZIP  [3] GDrive ZIP       ║
 # ║   [4] GDrive Clone→Remux→Patch  [5] Folder/File Auto-Fix             ║
-# ║   [6] Manual Edit Tracks→Remux→Upload                                ║
+# ║   [6] Manual Edit Tracks→Remux→Upload  [7] One-time Google login     ║
 # ║   v9.9: Drive refuses a download? public link, then the v9.3 login   ║
 # ╚══════════════════════════════════════════════════════════════════════╝
 
@@ -433,8 +433,8 @@ def _prompt_und_langs(audio_tracks):
         while True:
             try:
                 raw = _input(
-                    f"    Enter language code (tam/tel/mal/kan/hin/eng/kor/…)"
-                    f" or blank to keep 'und': "
+                    "    Enter language code (tam/tel/mal/kan/hin/eng/kor/…)"
+                    " or blank to keep 'und': "
                 ).strip().lower()
             except (EOFError, KeyboardInterrupt):
                 raw = ""
@@ -1796,7 +1796,7 @@ def _verify_remux(src, tmp, sorted_audio, eng_subs, delays=None):
 
 
 # ══════════════════════════════════════════════════════════════════════
-#  SMART REMUX SKIP  (v9.0)
+#  SMART REMUX SKIP + REMUX RUN
 # ══════════════════════════════════════════════════════════════════════
 def _tracks_need_fix(fp, sorted_audio, eng_subs):
     """
@@ -1958,244 +1958,8 @@ def _run_remux(src, tmp, sorted_audio, eng_subs, engine,
 
 
 # ══════════════════════════════════════════════════════════════════════
-#  DRIVE DOWNLOAD TO LOCAL NVMe  (3-stage: parallel → stream → fallback)
+#  DOWNLOAD ENGINE  (parallel with resume, single stream; for Drive and URLs)
 # ══════════════════════════════════════════════════════════════════════
-def _drive_api_dl(fid, part, size, bar, token):
-    """
-    Download through the Drive API with the login behind token(force).
-    Raises _DriveRefused with Google's reason; the .part is then kept.
-    """
-    base_url = f"https://www.googleapis.com/drive/v3/files/{fid}"
-    params   = {"alt": "media", **_DRIVE_PARAMS}
-    tok_ref  = [token()]
-    tok_lock = threading.Lock()
-
-    def get(start=None, end=None):
-        for _ in range(2):
-            used = tok_ref[0]
-            h = {"Authorization": f"Bearer {used}"}
-            if start is not None:
-                h["Range"] = f"bytes={start}-{end}"
-            r = _SESSION.get(base_url, params=params, headers=h,
-                             stream=True, timeout=(15, 600))
-            if r.status_code != 401:
-                break
-            r.close()
-            with tok_lock:
-                if tok_ref[0] == used:
-                    tok_ref[0] = token(force=True)
-        if r.status_code in (403, 404):
-            reason = _drive_reason(r)
-            r.close()
-            if "ateLimitExceeded" in reason:
-                raise _TooBusy(f"Google: {reason}")
-            if reason == "cannotDownloadAbusiveFile" and "acknowledgeAbuse" not in params:
-                params["acknowledgeAbuse"] = "true"
-                return get(start, end)
-            raise _DriveRefused(f"HTTP {r.status_code} {reason}".strip())
-        return r
-
-    try:
-        probe = get(0, 0)
-        probe.close()
-        if probe.status_code == 206:
-            total = probe.headers.get("Content-Range", "").rsplit("/", 1)[-1]
-            real  = int(total) if total.isdigit() else size
-            if real > 0:
-                bar.total = real
-                try:
-                    return _parallel_polite(get, part, real, bar, fid)
-                except _RangeRejected as e:
-                    print(f"\n  {Y}⚠ {e} — switching to single stream.{X}")
-        _discard_part(part)
-        _stream_dl(get, part, bar)
-    except _TooBusy as e:
-        raise _DriveRefused(str(e)) from e
-
-
-_SAME_AS_DRIVE = set()                         # downloads whose MD5 was compared
-
-
-def _check_md5(part, want):
-    """Compare a finished download with the MD5 that Google keeps of the file."""
-    h = hashlib.md5()
-    with open(part, "rb") as fh:
-        while buf := fh.read(8 * 1024 * 1024):
-            h.update(buf)
-    if h.hexdigest() != want:
-        _discard_part(part)
-        raise _Damaged("the download arrived damaged")
-
-
-_DRIVE_WAY = ""                                # what worked last, tried first
-
-
-def _drive_download(fid, dest, size, phase="⬇ DL→Local", public_first=False):
-    """
-    Download Drive file `fid` to `dest`. Used by every Drive menu. When Google
-    refuses one way, the next is tried: this script's login → the public link
-    → the Colab login popup that v9.3 used. Returns True on success.
-    public_first (menu 3): start with the public link, which is often still
-    open when the login's download quota is used up.
-    """
-    global _DRIVE_WAY
-    dest = Path(dest)
-    if dest.exists() and size > 0 and dest.stat().st_size == size:
-        print(f"  {G}✔ Already cached locally.{X}")
-        return True
-
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    part   = dest.with_name(f".{fid[:16]}.part")
-    single = dest.with_name(f".{fid[:16]}.public")      # never over the .part
-
-    def public(bar):
-        try:
-            _stream_dl(lambda: _public_drive_get(fid), single, bar)
-            if size > 0 and single.stat().st_size != size:
-                raise RuntimeError("the public link sent another size")
-            _discard_part(part)
-            single.replace(part)
-        finally:
-            single.unlink(missing_ok=True)
-
-    ways = [("login", "", lambda bar: _drive_api_dl(fid, part, size, bar, _token)),
-            ("public", "the public link", public)]
-    if _SAVED_LOGIN:
-        ways.append(("colab", "the Colab login, as in v9.3 (allow the popup)",
-                     lambda bar: _drive_api_dl(fid, part, size, bar, _gcloud_token)))
-    first = _DRIVE_WAY                                   # the good one first
-    if public_first and first in ("", "login"):
-        first = "public"
-    ways.sort(key=lambda w: w[0] != first)
-
-    want_md5 = ""
-    try:
-        r = _drive_get(f"files/{fid}", {"fields": "md5Checksum"})
-        want_md5 = r.json().get("md5Checksum", "") if r.status_code == 200 else ""
-    except Exception:
-        pass
-
-    _SAME_AS_DRIVE.discard(str(dest))
-    refused = []
-    for n, (way, text, download) in enumerate(ways):
-        if n:
-            print(f"  {C}↻ Trying {text or 'the saved login'}...{X}")
-        bar = LiveBar(size or 1, dest.name[:26], phase=phase)
-        try:
-            download(bar)
-            if want_md5:
-                _check_md5(part, want_md5)
-                _SAME_AS_DRIVE.add(str(dest))
-            part.replace(dest)
-            bar.total = dest.stat().st_size
-            bar.finish(True)
-            _DRIVE_WAY = way
-            return True
-        except Exception as e:
-            bar.finish(False)
-            print(f"  {Y}⚠ {text or 'Saved login'}: {str(e)[:160]}{X}")
-            refused.append(str(e))
-            if way != "public" and not isinstance(e, _DriveRefused):
-                break                          # network trouble, not a refusal
-
-    print(f"  {R}✘ Drive download failed.{X}")
-    if any("uotaExceeded" in e for e in refused):
-        print(f"  {Y}   Google's download limit is used up for now. The file is fine: try again\n"
-              f"     later, or in Google Drive use ⋮ → Make a copy and paste the copy's link.{X}")
-    if _part_state(part).exists():
-        print(f"  {C}🔁 Partial download kept — run the same link again to resume.{X}")
-    else:
-        _discard_part(part)
-    return False
-
-
-def _public_drive_get(fid):
-    """Open a publicly shared Drive file through the /uc download page."""
-    fb = requests.Session()
-    fb.headers.update(DL_HEADERS)
-    r1 = fb.get("https://drive.google.com/uc",
-                params={"export": "download", "id": fid},
-                stream=True, timeout=(15, 60))
-    if "text/html" not in r1.headers.get("Content-Type", "").lower():
-        return r1
-    m       = re.search(r'confirm=([0-9A-Za-z_\-]+)', r1.text)
-    confirm = m.group(1) if m else "t"
-    for ck in fb.cookies:
-        if "download_warning" in ck.name.lower():
-            confirm = ck.value
-    form = re.search(r'<form[^>]+action="(https://drive\.usercontent\.google\.com/[^"]+)"',
-                     r1.text)
-    if form:
-        fields = dict(re.findall(r'<input[^>]+name="([^"]+)"[^>]+value="([^"]*)"', r1.text))
-        return fb.get(form.group(1).replace("&amp;", "&"), params=fields,
-                      stream=True, timeout=(15, 600))
-    return fb.get("https://drive.google.com/uc",
-                  params={"export": "download", "id": fid, "confirm": confirm},
-                  stream=True, timeout=(15, 600))
-
-
-def _drive_download_local(fid, fname, size):
-    """Download a Drive file to /content. Returns the local Path or None."""
-    local = Path("/content") / _video_name(fname)
-    return local if _drive_download(fid, local, size) else None
-
-
-# ══════════════════════════════════════════════════════════════════════
-#  EXTERNAL URL DOWNLOADER  (parallel → multi-stream → stream fallback)
-# ══════════════════════════════════════════════════════════════════════
-def _server_range(url):
-    """
-    Check whether the server supports HTTP Range requests.
-    Returns (supports_range: bool, content_length: int).
-    """
-    try:
-        h  = _SESSION.head(
-            url, timeout=TIMEOUT, allow_redirects=True,
-            headers={"Accept-Encoding": "identity"},
-        )
-        if h.status_code not in (405, 403, 520, 521, 522, 523, 524):
-            cl = int(h.headers.get("content-length", 0))
-            if cl > 0 and h.headers.get("accept-ranges", "").lower() == "bytes":
-                return True, cl
-    except Exception:
-        pass
-
-    try:
-        r = _SESSION.get(
-            url, headers={"Range": "bytes=0-0"},
-            stream=True, timeout=TIMEOUT, allow_redirects=True,
-        )
-        try:
-            for _ in r.iter_content(16):
-                break
-        finally:
-            r.close()
-        if r.status_code == 206:
-            cr = r.headers.get("content-range", "")
-            try:
-                total = int(cr.split("/")[-1])
-            except Exception:
-                total = int(r.headers.get("content-length", 0))
-            return (True, total) if total > 0 else (False, 0)
-        if r.status_code == 200:
-            return False, int(r.headers.get("content-length", 0))
-    except Exception:
-        pass
-
-    try:
-        r = _SESSION.get(url, stream=True, timeout=TIMEOUT, allow_redirects=True)
-        try:
-            for _ in r.iter_content(16):
-                break
-        finally:
-            r.close()
-        if r.status_code == 200:
-            return False, int(r.headers.get("content-length", 0))
-    except Exception:
-        pass
-    return False, 0
-
-
 class _RangeRejected(RuntimeError):
     """Server did not honour a Range request (fall back to one stream)."""
 
@@ -2388,6 +2152,245 @@ def _parallel_polite(get, part, size, bar, key):
                 raise _RangeRejected(str(e)) from e
             print(f"\n  {Y}⚠ {e} — going on with {fewer}...{X}")
             time.sleep(3)
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  DRIVE DOWNLOAD  (saved login, public link, Colab login)
+# ══════════════════════════════════════════════════════════════════════
+def _drive_api_dl(fid, part, size, bar, token):
+    """
+    Download through the Drive API with the login behind token(force).
+    Raises _DriveRefused with Google's reason; the .part is then kept.
+    """
+    base_url = f"https://www.googleapis.com/drive/v3/files/{fid}"
+    params   = {"alt": "media", **_DRIVE_PARAMS}
+    tok_ref  = [token()]
+    tok_lock = threading.Lock()
+
+    def get(start=None, end=None):
+        for _ in range(2):
+            used = tok_ref[0]
+            h = {"Authorization": f"Bearer {used}"}
+            if start is not None:
+                h["Range"] = f"bytes={start}-{end}"
+            r = _SESSION.get(base_url, params=params, headers=h,
+                             stream=True, timeout=(15, 600))
+            if r.status_code != 401:
+                break
+            r.close()
+            with tok_lock:
+                if tok_ref[0] == used:
+                    tok_ref[0] = token(force=True)
+        if r.status_code in (403, 404):
+            reason = _drive_reason(r)
+            r.close()
+            if "ateLimitExceeded" in reason:
+                raise _TooBusy(f"Google: {reason}")
+            if reason == "cannotDownloadAbusiveFile" and "acknowledgeAbuse" not in params:
+                params["acknowledgeAbuse"] = "true"
+                return get(start, end)
+            raise _DriveRefused(f"HTTP {r.status_code} {reason}".strip())
+        return r
+
+    try:
+        probe = get(0, 0)
+        probe.close()
+        if probe.status_code == 206:
+            total = probe.headers.get("Content-Range", "").rsplit("/", 1)[-1]
+            real  = int(total) if total.isdigit() else size
+            if real > 0:
+                bar.total = real
+                try:
+                    return _parallel_polite(get, part, real, bar, fid)
+                except _RangeRejected as e:
+                    print(f"\n  {Y}⚠ {e} — switching to single stream.{X}")
+        _discard_part(part)
+        _stream_dl(get, part, bar)
+    except _TooBusy as e:
+        raise _DriveRefused(str(e)) from e
+
+
+_SAME_AS_DRIVE = set()                         # downloads whose MD5 was compared
+
+
+def _check_md5(part, want):
+    """Compare a finished download with the MD5 that Google keeps of the file."""
+    h = hashlib.md5()
+    with open(part, "rb") as fh:
+        while buf := fh.read(8 * 1024 * 1024):
+            h.update(buf)
+    if h.hexdigest() != want:
+        _discard_part(part)
+        raise _Damaged("the download arrived damaged")
+
+
+_DRIVE_WAY = ""                                # what worked last, tried first
+
+
+def _drive_download(fid, dest, size, phase="⬇ DL→Local", public_first=False):
+    """
+    Download Drive file `fid` to `dest`. Used by every Drive menu. When Google
+    refuses one way, the next is tried: this script's login → the public link
+    → the Colab login popup that v9.3 used. Returns True on success.
+    public_first (menu 3): start with the public link, which is often still
+    open when the login's download quota is used up.
+    """
+    global _DRIVE_WAY
+    dest = Path(dest)
+    if dest.exists() and size > 0 and dest.stat().st_size == size:
+        print(f"  {G}✔ Already cached locally.{X}")
+        return True
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part   = dest.with_name(f".{fid[:16]}.part")
+    single = dest.with_name(f".{fid[:16]}.public")      # never over the .part
+
+    def public(bar):
+        try:
+            _stream_dl(lambda: _public_drive_get(fid), single, bar)
+            if size > 0 and single.stat().st_size != size:
+                raise RuntimeError("the public link sent another size")
+            _discard_part(part)
+            single.replace(part)
+        finally:
+            single.unlink(missing_ok=True)
+
+    ways = [("login", "", lambda bar: _drive_api_dl(fid, part, size, bar, _token)),
+            ("public", "the public link", public)]
+    if _SAVED_LOGIN:
+        ways.append(("colab", "the Colab login, as in v9.3 (allow the popup)",
+                     lambda bar: _drive_api_dl(fid, part, size, bar, _gcloud_token)))
+    first = _DRIVE_WAY                                   # the good one first
+    if public_first and first in ("", "login"):
+        first = "public"
+    ways.sort(key=lambda w: w[0] != first)
+
+    want_md5 = ""
+    try:
+        r = _drive_get(f"files/{fid}", {"fields": "md5Checksum"})
+        want_md5 = r.json().get("md5Checksum", "") if r.status_code == 200 else ""
+    except Exception:
+        pass
+
+    _SAME_AS_DRIVE.discard(str(dest))
+    refused = []
+    for n, (way, text, download) in enumerate(ways):
+        if n:
+            print(f"  {C}↻ Trying {text or 'the saved login'}...{X}")
+        bar = LiveBar(size or 1, dest.name[:26], phase=phase)
+        try:
+            download(bar)
+            if want_md5:
+                _check_md5(part, want_md5)
+                _SAME_AS_DRIVE.add(str(dest))
+            part.replace(dest)
+            bar.total = dest.stat().st_size
+            bar.finish(True)
+            _DRIVE_WAY = way
+            return True
+        except Exception as e:
+            bar.finish(False)
+            print(f"  {Y}⚠ {text or 'Saved login'}: {str(e)[:160]}{X}")
+            refused.append(str(e))
+            if way != "public" and not isinstance(e, _DriveRefused):
+                break                          # network trouble, not a refusal
+
+    print(f"  {R}✘ Drive download failed.{X}")
+    if any("uotaExceeded" in e for e in refused):
+        print(f"  {Y}   Google's download limit is used up for now. The file is fine: try again\n"
+              f"     later, or in Google Drive use ⋮ → Make a copy and paste the copy's link.{X}")
+    if _part_state(part).exists():
+        print(f"  {C}🔁 Partial download kept — run the same link again to resume.{X}")
+    else:
+        _discard_part(part)
+    return False
+
+
+def _public_drive_get(fid):
+    """Open a publicly shared Drive file through the /uc download page."""
+    fb = requests.Session()
+    fb.headers.update(DL_HEADERS)
+    r1 = fb.get("https://drive.google.com/uc",
+                params={"export": "download", "id": fid},
+                stream=True, timeout=(15, 60))
+    if "text/html" not in r1.headers.get("Content-Type", "").lower():
+        return r1
+    m       = re.search(r'confirm=([0-9A-Za-z_\-]+)', r1.text)
+    confirm = m.group(1) if m else "t"
+    for ck in fb.cookies:
+        if "download_warning" in ck.name.lower():
+            confirm = ck.value
+    form = re.search(r'<form[^>]+action="(https://drive\.usercontent\.google\.com/[^"]+)"',
+                     r1.text)
+    if form:
+        fields = dict(re.findall(r'<input[^>]+name="([^"]+)"[^>]+value="([^"]*)"', r1.text))
+        return fb.get(form.group(1).replace("&amp;", "&"), params=fields,
+                      stream=True, timeout=(15, 600))
+    return fb.get("https://drive.google.com/uc",
+                  params={"export": "download", "id": fid, "confirm": confirm},
+                  stream=True, timeout=(15, 600))
+
+
+def _drive_download_local(fid, fname, size):
+    """Download a Drive file to /content. Returns the local Path or None."""
+    local = Path("/content") / _video_name(fname)
+    return local if _drive_download(fid, local, size) else None
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  EXTERNAL URL DOWNLOADER  (parallel → fewer connections → stream)
+# ══════════════════════════════════════════════════════════════════════
+def _server_range(url):
+    """
+    Check whether the server supports HTTP Range requests.
+    Returns (supports_range: bool, content_length: int).
+    """
+    try:
+        h  = _SESSION.head(
+            url, timeout=TIMEOUT, allow_redirects=True,
+            headers={"Accept-Encoding": "identity"},
+        )
+        if h.status_code not in (405, 403, 520, 521, 522, 523, 524):
+            cl = int(h.headers.get("content-length", 0))
+            if cl > 0 and h.headers.get("accept-ranges", "").lower() == "bytes":
+                return True, cl
+    except Exception:
+        pass
+
+    try:
+        r = _SESSION.get(
+            url, headers={"Range": "bytes=0-0"},
+            stream=True, timeout=TIMEOUT, allow_redirects=True,
+        )
+        try:
+            for _ in r.iter_content(16):
+                break
+        finally:
+            r.close()
+        if r.status_code == 206:
+            cr = r.headers.get("content-range", "")
+            try:
+                total = int(cr.split("/")[-1])
+            except Exception:
+                total = int(r.headers.get("content-length", 0))
+            return (True, total) if total > 0 else (False, 0)
+        if r.status_code == 200:
+            return False, int(r.headers.get("content-length", 0))
+    except Exception:
+        pass
+
+    try:
+        r = _SESSION.get(url, stream=True, timeout=TIMEOUT, allow_redirects=True)
+        try:
+            for _ in r.iter_content(16):
+                break
+        finally:
+            r.close()
+        if r.status_code == 200:
+            return False, int(r.headers.get("content-length", 0))
+    except Exception:
+        pass
+    return False, 0
 
 
 def _url_download(url, part, size, parallel, bar):
@@ -3033,10 +3036,10 @@ def run_fix_and_upload(first_url=None):
             print(f"    {R}⚠ Not a valid URL — skipped.  {D}(type 0 to cancel){X}")
 
     if not urls:
-        print(f"\n{Y}No URLs entered.{X}")
+        print(f"\n  {Y}No URLs entered.{X}")
         return
 
-    print(f"\n{G}✔ {len(urls)} URL(s) queued.{X}")
+    print(f"\n  {G}✔ {len(urls)} URL(s) queued.{X}")
     try:
         _ask_rename()
     except (EOFError, KeyboardInterrupt):
@@ -3099,7 +3102,7 @@ def direct_zip_downloader():
             print(f"    {R}⚠ Not a URL — skipped.  {D}(type 0 to cancel){X}")
 
     if not zip_urls:
-        print(f"\n{Y}No valid ZIP URLs entered.{X}")
+        print(f"\n  {Y}No valid ZIP URLs entered.{X}")
         return
 
     try:
@@ -3228,7 +3231,7 @@ def gdrive_zip_extractor():
                   f"{D}(type 0 to cancel){X}")
 
     if not zip_entries:
-        print(f"\n{Y}No valid ZIP URLs entered.{X}")
+        print(f"\n  {Y}No valid ZIP URLs entered.{X}")
         return
 
     try:
@@ -3328,10 +3331,10 @@ def gdrive_clone_to_colab():
         raw_urls.append(raw)
 
     if not raw_urls:
-        print(f"\n{Y}No URLs entered.{X}")
+        print(f"\n  {Y}No URLs entered.{X}")
         return
 
-    print(f"\n{G}✔ {len(raw_urls)} URL(s) queued.{X}\n{'─' * 68}\n")
+    print(f"\n  {G}✔ {len(raw_urls)} URL(s) queued.{X}\n{'─' * 68}\n")
     try:
         _ask_rename(drive=True)
     except (EOFError, KeyboardInterrupt):
@@ -3519,7 +3522,7 @@ def auto_fix_smart():
         raw_urls.append(raw)
 
     if not raw_urls:
-        print(f"\n{Y}No URLs entered.{X}")
+        print(f"\n  {Y}No URLs entered.{X}")
         return
 
     folder_entries = []
@@ -3701,10 +3704,10 @@ def manual_edit_and_upload():
         raw_urls.append(raw)
 
     if not raw_urls:
-        print(f"\n{Y}No URLs entered.{X}")
+        print(f"\n  {Y}No URLs entered.{X}")
         return
 
-    print(f"\n{G}✔ {len(raw_urls)} URL(s) queued.{X}\n{'─' * 68}\n")
+    print(f"\n  {G}✔ {len(raw_urls)} URL(s) queued.{X}\n{'─' * 68}\n")
     ok = fail = skip = 0
 
     for i, raw in enumerate(raw_urls):
@@ -3943,15 +3946,15 @@ def one_time_login():
     except Exception:
         print("\033[2J\033[H", end="")
     if verified and _secret("GD_CLIENT_ID") == cid and _secret("GD_CLIENT_SECRET") == csec:
-        print(f"{G}✔ Done. Next time the script connects without a popup.{X}")
+        print(f"  {G}✔ Done. Next time the script connects without a popup.{X}")
     else:
-        print(f"{Y}⚠ The login works in this session, but not all three values are "
+        print(f"  {Y}⚠ The login works in this session, but not all three values are "
               f"saved in Colab Secrets yet:{X}")
         for name, value in zip(_SECRET_NAMES, (cid, csec, refresh)):
             ok = _secret(name) == value
             print(f"   {'✔' if ok else '✘'} {name}")
-        print(f"{Y}The popups come back next time until all three are saved.{X}")
-    print(f"{Y}If you can still see the value above, clear this cell's output.{X}")
+        print(f"  {Y}The popups come back next time until all three are saved.{X}")
+    print(f"  {Y}If you can still see the value above, clear this cell's output.{X}")
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -4012,14 +4015,14 @@ def main_menu():
                 actions[ch]()
             except KeyboardInterrupt:
                 LiveBar.stop_all()
-                print(f"\n{Y}↩ Stopped — returning to menu.{X}")
+                print(f"\n  {Y}↩ Stopped — returning to menu.{X}")
             except Exception as e:
-                print(f"\n{R}✘ Unexpected error: {e} — returning to menu.{X}")
+                print(f"\n  {R}✘ Unexpected error: {e} — returning to menu.{X}")
         elif ch == "0":
-            print(f"\n{G}Goodbye! 🎬{X}\n")
+            print(f"\n  {G}Goodbye! 🎬{X}\n")
             break
         else:
-            print(f"{Y}Invalid — enter 1-7/0 or paste a direct URL.{X}")
+            print(f"  {Y}Invalid — enter 1-7/0 or paste a direct URL.{X}")
 
 
 # ══════════════════════════════════════════════════════════════════════
