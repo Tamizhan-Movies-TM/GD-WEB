@@ -1200,21 +1200,36 @@ def _zip_folder(extract_dir, zip_name, typed, parent_id, made):
     return name, made[name]
 
 
-def _ask_zip_names(n_zips):
+def _ask_zip_names(get_name, zips):
     """
     [2] [3] Ask for the folder name. Returns (name, typed title?), name = ""
-    for an automatic folder per ZIP, or None when cancelled.
+    for an automatic folder per ZIP, or None when cancelled. The title is only
+    asked for when a ZIP's own name does not say title, year and source.
     """
+    unclear = []
+    print(f"\n  {C}✎ Name{'s' if len(zips) > 1 else ''} found{X}")
+    for z in zips:
+        name = get_name(z) or ""
+        t    = _read_title(re.sub(r"\.(zip|rar|7z)$", "", name, flags=re.I))
+        lack = [w for w in ("title", "year", "source") if not t[w]]
+        if lack:
+            unclear.append(z)
+            print(f"  {Y}⚠ {name or 'no name'}  (missing: {', '.join(lack)}){X}")
+        else:
+            print(f"  {G}✔ {t['title']} ({t['year']})"
+                  f"{' S' + t['season'] if t['season'] else ''} {t['source']}{X}")
     print(f"\n  {C}New Drive folder{X}")
     print(f"  {W}Enter = automatic{X}{D}: named from the videos"
-          f"{', one folder for each ZIP' if n_zips > 1 else ''} · or type a name · 0 = cancel{X}")
+          f"{', one folder for each ZIP' if len(zips) > 1 else ''} · or type a name · 0 = cancel{X}")
     name = _input("  Folder name: ").strip()
     if name.lower() in ("0", "back", "cancel", "q", "quit"):
         return None
     if name:
         _ask_rename_zip(name)
         return name, False
-    print(f"  {D}Is the year or source missing in the ZIP's own name? Then type them below.{X}")
+    if not unclear:                            # everything is known: no question
+        _set_rename("")
+        return "", False
     _ask_rename(from_zip=True)
     return "", bool(_RENAME and _RENAME["title"])
 
@@ -3076,7 +3091,7 @@ def direct_zip_downloader():
         return
 
     try:
-        asked = _ask_zip_names(len(zip_urls))
+        asked = _ask_zip_names(_link_name, zip_urls)
     except (EOFError, KeyboardInterrupt):
         return
     if asked is None:
@@ -3210,7 +3225,7 @@ def gdrive_zip_extractor():
         return
 
     try:
-        asked = _ask_zip_names(len(zip_entries))
+        asked = _ask_zip_names(_get_fname, zip_entries)
     except (EOFError, KeyboardInterrupt):
         return
     if asked is None:
