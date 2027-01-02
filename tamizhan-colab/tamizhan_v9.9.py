@@ -2031,11 +2031,13 @@ def _check_md5(part, want):
 _DRIVE_WAY = ""                                # what worked last, tried first
 
 
-def _drive_download(fid, dest, size, phase="⬇ DL→Local"):
+def _drive_download(fid, dest, size, phase="⬇ DL→Local", public_first=False):
     """
     Download Drive file `fid` to `dest`. Used by every Drive menu. When Google
     refuses one way, the next is tried: this script's login → the public link
     → the Colab login popup that v9.3 used. Returns True on success.
+    public_first (menu 3): start with the public link, which is often still
+    open when the login's download quota is used up.
     """
     global _DRIVE_WAY
     dest = Path(dest)
@@ -2062,7 +2064,10 @@ def _drive_download(fid, dest, size, phase="⬇ DL→Local"):
     if _SAVED_LOGIN:
         ways.append(("colab", "the Colab login, as in v9.3 (allow the popup)",
                      lambda bar: _drive_api_dl(fid, part, size, bar, _gcloud_token)))
-    ways.sort(key=lambda w: w[0] != _DRIVE_WAY)          # the good one first
+    first = _DRIVE_WAY                                   # the good one first
+    if public_first and first in ("", "login"):
+        first = "public"
+    ways.sort(key=lambda w: w[0] != first)
 
     want_md5 = ""
     try:
@@ -3265,7 +3270,7 @@ def gdrive_zip_extractor():
         local_zip = Path("/content") / _safe_local(fname)
         zip_size  = int((_drive_meta(fid) or {}).get("size", 0))
 
-        if not _drive_download(fid, local_zip, zip_size, "⬇ ZIP DL"):
+        if not _drive_download(fid, local_zip, zip_size, "⬇ ZIP DL", public_first=True):
             total_fail += 1
             continue
 
