@@ -1245,11 +1245,13 @@ def _ask_rename(drive=False):
     if drive:
         print(f"\n  {C}✎ Auto-rename{X}  {D}quality, codec, audio, size and subtitles are "
               f"read from each file{X}")
-    print(f"  {D}Type title, year, season and source, for example:{X}")
-    print(f"     {Y}Love Me Love My Voice (2023) S01 TRUE WEB-DL UNTOUCHED{X}")
-    print(f"     {Y}Marsupilami (2026) AMZN WEB-DL{X}")
-    print(f"  {D}If the link has no episode number, type it too: ...(2023) S01 EP05 TRUE WEB-DL{X}")
-    print(f"  {D}(with several links: EP05, EP06, EP07... in the order of the links){X}")
+    if drive:
+        print(f"  {D}Type title, year, season and source, for example:{X}")
+        print(f"     {Y}Love Me Love My Voice (2023) S01 TRUE WEB-DL UNTOUCHED{X}")
+        print(f"     {Y}Marsupilami (2026) AMZN WEB-DL{X}")
+    else:
+        print(f"  {D}Type title, year and source, for example:{X}")
+        print(f"     {Y}Movie Name (Year) NF WEB-DL{X}")
     if drive:
         print(f"  {W}Enter = keep the names{X}{D} · y = take title, year and source from each "
               f"file's own name{X}")
