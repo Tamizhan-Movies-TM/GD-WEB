@@ -1069,6 +1069,27 @@ def _upload_offset(upload_url, file_size):
     return None
 
 
+class _Piece:
+    """Part of an open file, sent in 1 MB reads so the bar moves while it uploads."""
+
+    def __init__(self, fh, start, length, bar):
+        self._fh, self._bar = fh, bar
+        self._len = self._left = length
+        fh.seek(start)
+
+    def __len__(self):
+        return self._len
+
+    def __iter__(self):
+        return iter(self.read, b"")
+
+    def read(self, _n=-1):
+        buf = self._fh.read(min(1_048_576, self._left))
+        self._left -= len(buf)
+        self._bar.update(len(buf))
+        return buf
+
+
 def _upload_chunks(local_tmp, upload_url, file_size, label, tok):
     """
     Send a local file to Drive in 512 MB chunks using the given resumable URL.
@@ -1085,19 +1106,19 @@ def _upload_chunks(local_tmp, upload_url, file_size, label, tok):
     try:
         with open(local_tmp, "rb") as fh:
             while fails < MAX_FAILS:
-                fh.seek(sent)
-                data = fh.read(CHUNK)
+                size   = min(CHUNK, file_size - sent)
                 before = sent
-                if data:
+                if size > 0:
                     try:
                         resp = _SESSION.put(
                             upload_url,
                             headers={
                                 "Authorization":  f"Bearer {tok}",
                                 "Content-Range":
-                                    f"bytes {sent}-{sent + len(data) - 1}/{file_size}",
+                                    f"bytes {sent}-{sent + size - 1}/{file_size}",
                             },
-                            data=data, timeout=3600, allow_redirects=False,
+                            data=_Piece(fh, sent, size, bar),
+                            timeout=3600, allow_redirects=False,
                         )
                         code = resp.status_code
                     except requests.RequestException as e:
