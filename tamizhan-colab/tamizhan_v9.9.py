@@ -604,6 +604,14 @@ class LiveBar:
             )
             sys.stdout.flush()
 
+    def drop(self):
+        """Take the bar off the screen; the next one is drawn in its place."""
+        with self._lock:
+            self._alive = False
+        LiveBar._running.discard(self)
+        sys.stdout.write("\r\033[K")
+        sys.stdout.flush()
+
     def finish(self, ok=True):
         self._alive = False
         LiveBar._running.discard(self)
@@ -614,7 +622,8 @@ class LiveBar:
         st  = f"{G}✔ Done{X}" if ok else f"{R}✘ Failed{X}"
         sys.stdout.write(
             f"\r\033[K  {C}{self.label:<26}{X}{ph}  {st}  "
-            f"{_fmt_size(self.total)}  avg {avg:.1f} MB/s  {int(ela)}s\n"
+            + (f"{_fmt_size(self.total)}  avg {avg:.1f} MB/s  {int(ela)}s\n" if ok
+               else f"{int(ela)}s\n")
         )
         sys.stdout.flush()
 
@@ -2333,13 +2342,13 @@ def _check_md5(part, want):
 _DRIVE_WAY = ""                                # what worked last, tried first
 
 
-def _drive_download(fid, dest, size, phase="⬇ DL→Local", public_first=False):
+def _drive_download(fid, dest, size, phase="⬇ DL→Local"):
     """
     Download Drive file `fid` to `dest`. Used by every Drive menu. When Google
-    refuses one way, the next is tried: this script's login → the public link
-    → the Colab login popup that v9.3 used. Returns True on success.
-    public_first (menu 3): start with the public link, which is often still
-    open when the login's download quota is used up.
+    refuses one way, the next is tried: the public link, which is often still
+    open when the login's download quota is used up → this script's login →
+    the Colab login popup that v9.3 used. The reasons are shown only when no
+    way works. Returns True on success.
     """
     global _DRIVE_WAY
     dest = Path(dest)
@@ -2361,14 +2370,14 @@ def _drive_download(fid, dest, size, phase="⬇ DL→Local", public_first=False)
         finally:
             single.unlink(missing_ok=True)
 
-    ways = [("login", "", lambda bar: _drive_api_dl(fid, part, size, bar, _token)),
-            ("public", "the public link", public)]
+    ways = [("public", "Public link", public),
+            ("login", "Saved login", lambda bar: _drive_api_dl(fid, part, size, bar, _token))]
     if _SAVED_LOGIN:
-        ways.append(("colab", "the Colab login, as in v9.3 (allow the popup)",
+        ways.append(("colab", "Colab login",
                      lambda bar: _drive_api_dl(fid, part, size, bar, _gcloud_token)))
-    first = _DRIVE_WAY                                   # the good one first
-    if public_first and first in ("", "login"):
-        first = "public"
+    first = "colab" if _DRIVE_WAY == "colab" else "public"
+    if first == "public" and _part_state(part).exists():
+        first = "login"                                  # goes on with a kept download
     ways.sort(key=lambda w: w[0] != first)
 
     want_md5 = ""
@@ -2381,9 +2390,11 @@ def _drive_download(fid, dest, size, phase="⬇ DL→Local", public_first=False)
     _SAME_AS_DRIVE.discard(str(dest))
     refused = []
     for n, (way, text, download) in enumerate(ways):
-        if n:
-            print(f"  {C}↻ Trying {text or 'the saved login'}...{X}")
+        if way == "colab" and way != _DRIVE_WAY:
+            print(f"  {C}↻ Trying the Colab login (allow the popup)...{X}")
         bar = LiveBar(size or 1, dest.name[:26], phase=phase)
+        if n:
+            bar.say("↻ trying another way", 4)
         try:
             download(bar)
             if want_md5:
@@ -2395,13 +2406,14 @@ def _drive_download(fid, dest, size, phase="⬇ DL→Local", public_first=False)
             _DRIVE_WAY = way
             return True
         except Exception as e:
-            bar.finish(False)
-            print(f"  {Y}⚠ {text or 'Saved login'}: {str(e)[:160]}{X}")
-            refused.append(str(e))
+            bar.drop()
+            refused.append(f"{text}: {str(e)[:160]}")
             if way != "public" and not isinstance(e, _DriveRefused):
                 break                          # network trouble, not a refusal
 
     print(f"  {R}✘ Drive download failed.{X}")
+    for why in refused:
+        print(f"  {Y}⚠ {why}{X}")
     if any("uotaExceeded" in e for e in refused):
         print(f"  {Y}   Google's download limit is used up for now. The file is fine: try again\n"
               f"     later, or in Google Drive use ⋮ → Make a copy and paste the copy's link.{X}")
@@ -3426,7 +3438,7 @@ def gdrive_zip_extractor():
         local_zip = Path("/content") / _safe_local(fname)
         zip_size  = int((_drive_meta(fid) or {}).get("size", 0))
 
-        if not _drive_download(fid, local_zip, zip_size, "⬇ ZIP DL", public_first=True):
+        if not _drive_download(fid, local_zip, zip_size, "⬇ ZIP DL"):
             total_fail += 1
             continue
 
