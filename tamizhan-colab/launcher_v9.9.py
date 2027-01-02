@@ -18,5 +18,5 @@ except Exception:
     pass                          # then the normal address, as before
 url = f"https://raw.githubusercontent.com/{repo}/{version}/tamizhan-colab/tamizhan_v9.9.py"
 code = urllib.request.urlopen(url, timeout=60).read().decode("utf-8")
-print("🚀 Starting Tamizhan v9.9...\n")
+print("🚀 Starting Tamizhan v9.9...")
 exec(compile(code, "tamizhan_v9.9.py", "exec"), {"__name__": "__main__"})
