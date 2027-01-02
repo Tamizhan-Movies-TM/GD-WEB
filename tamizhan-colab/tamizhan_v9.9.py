@@ -2014,6 +2014,20 @@ def _drive_api_dl(fid, part, size, bar, token):
         raise _DriveRefused(str(e)) from e
 
 
+_SAME_AS_DRIVE = set()                         # downloads whose MD5 was compared
+
+
+def _check_md5(part, want):
+    """Compare a finished download with the MD5 that Google keeps of the file."""
+    h = hashlib.md5()
+    with open(part, "rb") as fh:
+        while buf := fh.read(8 * 1024 * 1024):
+            h.update(buf)
+    if h.hexdigest() != want:
+        _discard_part(part)
+        raise _Damaged("the download arrived damaged")
+
+
 _DRIVE_WAY = ""                                # what worked last, tried first
 
 
@@ -2050,6 +2064,14 @@ def _drive_download(fid, dest, size, phase="⬇ DL→Local"):
                      lambda bar: _drive_api_dl(fid, part, size, bar, _gcloud_token)))
     ways.sort(key=lambda w: w[0] != _DRIVE_WAY)          # the good one first
 
+    want_md5 = ""
+    try:
+        r = _drive_get(f"files/{fid}", {"fields": "md5Checksum"})
+        want_md5 = r.json().get("md5Checksum", "") if r.status_code == 200 else ""
+    except Exception:
+        pass
+
+    _SAME_AS_DRIVE.discard(str(dest))
     refused = []
     for n, (way, text, download) in enumerate(ways):
         if n:
@@ -2057,6 +2079,9 @@ def _drive_download(fid, dest, size, phase="⬇ DL→Local"):
         bar = LiveBar(size or 1, dest.name[:26], phase=phase)
         try:
             download(bar)
+            if want_md5:
+                _check_md5(part, want_md5)
+                _SAME_AS_DRIVE.add(str(dest))
             part.replace(dest)
             bar.total = dest.stat().st_size
             bar.finish(True)
@@ -2177,6 +2202,10 @@ class _TooBusy(RuntimeError):
 
 class _DriveRefused(RuntimeError):
     """Google Drive does not hand out this file to this login (403/404)."""
+
+
+class _Damaged(_DriveRefused):
+    """The download is not byte for byte the file on Drive."""
 
 
 def _drive_reason(r):
@@ -2507,6 +2536,7 @@ def _extract_zip_with_progress(local_zip, extract_dir):
 
     extracted_count = 0
     extracted_bytes = 0
+    damaged         = []
     t0              = time.time()
 
     proc = subprocess.Popen(
@@ -2524,7 +2554,12 @@ def _extract_zip_with_progress(local_zip, extract_dir):
         if llow.startswith("inflating:") or llow.startswith("extracting:"):
             parts   = line.split(":", 1)
             relpath = parts[1].strip() if len(parts) > 1 else line
+            crc     = re.search(r"\s+bad CRC [0-9a-f]+.*$", relpath)
+            if crc:
+                relpath = relpath[:crc.start()]
             relname = Path(relpath).name
+            if crc:
+                damaged.append(relname)
             fsz     = 0
             for ms, mn in zip_file_list:
                 if mn.endswith(relname) or mn == relpath:
@@ -2540,8 +2575,10 @@ def _extract_zip_with_progress(local_zip, extract_dir):
             print(
                 f"  {G}[{extracted_count}]{X} [{bbar}] {pct:5.1f}%  "
                 f"{Y}{_fmt_size(fsz):>10}{X}  {C}{relname[:40]}{X}  "
-                f"{D}{spd:.1f} MB/s{X}"
+                f"{D}{spd:.1f} MB/s{X}" + (f"  {R}✘ damaged{X}" if crc else "")
             )
+        elif llow.startswith("archive:"):
+            pass                               # its name may hold "error", "bad"...
         elif llow.startswith("creating:"):
             parts   = line.split(":", 1)
             relpath = parts[1].strip() if len(parts) > 1 else line
@@ -2553,6 +2590,13 @@ def _extract_zip_with_progress(local_zip, extract_dir):
     if proc.returncode not in (0, 1):   # 1 = extracted with warnings
         print(f"\n  {R}✘ Extraction failed (exit {proc.returncode}){X}"
               + (f"  {Y}ZIP is password protected.{X}" if proc.returncode == 82 else ""))
+        if damaged:
+            print(f"  {R}  {len(damaged)} of {extracted_count} files in this ZIP are damaged.{X}")
+            if str(local_zip) in _SAME_AS_DRIVE:
+                print(f"  {Y}   The download is exactly the ZIP that is on Google Drive, so that ZIP\n"
+                      f"     itself is damaged. Trying again will not help: use another copy.{X}")
+            else:
+                print(f"  {Y}   Perhaps only the download is damaged: try once more.{X}")
         return False
 
     ela = time.time() - t0
