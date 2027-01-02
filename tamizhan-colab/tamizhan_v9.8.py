@@ -3,7 +3,7 @@
 # ║   Menu [1] Download→Fix→Upload  [2] Direct ZIP  [3] GDrive ZIP       ║
 # ║   [4] GDrive Clone→Remux→Patch  [5] Folder/File Auto-Fix             ║
 # ║   [6] Manual Edit Tracks→Remux→Upload                                ║
-# ║   v9.8: auto-rename from the real file details, before the upload     ║
+# ║   v9.8: auto-rename from the real file details, before the upload    ║
 # ╚══════════════════════════════════════════════════════════════════════╝
 
 import base64
