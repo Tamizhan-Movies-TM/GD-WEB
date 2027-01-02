@@ -21,7 +21,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlencode, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 import requests
 
@@ -995,7 +995,7 @@ def _gdrive_list_folder(folder_fid, tok, recursive=True, _prefix=""):
 #  AUTO-RENAME  (real details, read from the file on the Colab disk)
 # ══════════════════════════════════════════════════════════════════════
 # What the user gave for the files of this run, or None = keep the names.
-# Keys: title, year, season, source, untouched, typed.
+# Keys: title, year, season, episode, source, untouched, typed, single, alone, nth.
 _RENAME = None
 
 _NAME_LANGS = {
@@ -1139,6 +1139,10 @@ def _auto_name(local, old):
         src       = plan if use_plan else own
         title, year = src["title"], src["year"]
         season    = own["season"] or plan["season"]
+        if plan["episode"] and (plan["alone"] or own["episode"] == ""):
+            # typed by the user; several links count up in their order
+            season         = plan["season"] or season
+            own["episode"] = str(int(plan["episode"]) + plan["nth"]).zfill(2)
         why = ""
         if not title or not year:
             why = "no title and year"
@@ -1180,7 +1184,9 @@ def _set_rename(text, typed=False):
     p = _read_title(text)
     if not p["year"]:                          # a name without "(2023)" is no title
         p["title"] = ""
-    _RENAME = {**p, "typed": typed, "single": False}
+    if not typed:
+        p["episode"] = ""
+    _RENAME = {**p, "typed": typed, "single": False, "alone": False, "nth": 0}
     return _RENAME
 
 
@@ -1192,6 +1198,8 @@ def _ask_rename():
     print(f"  {D}Type title, year, season and source, for example:{X}")
     print(f"     {Y}Love Me Love My Voice (2023) S01 TRUE WEB-DL UNTOUCHED{X}")
     print(f"     {Y}Marsupilami (2026) AMZN WEB-DL{X}")
+    print(f"  {D}If the link has no episode number, type it too: ...(2023) S01 EP05 TRUE WEB-DL{X}")
+    print(f"  {D}(with several links: EP05, EP06, EP07... in the order of the links){X}")
     print(f"  {D}Enter = take them from each file's own name · n = keep the names{X}")
     while True:
         text = _input("  Title: ").strip()
@@ -2251,6 +2259,42 @@ def _url_download(url, part, size, parallel, bar):
     _stream_dl(get, part, bar)
 
 
+def _link_name(url):
+    """
+    File name for a download link. When the link itself has none (only a code),
+    the website is asked for the real one.
+    """
+    exts = (".mkv", ".mp4", ".avi", ".mov", ".ts", ".m4v", ".webm", ".zip", ".rar", ".7z")
+    if Path(unquote(urlparse(url).path)).suffix.lower() in exts:
+        return _safe_name(url)
+    try:
+        r = _SESSION.get(url, headers={"Range": "bytes=0-0"}, stream=True, timeout=(10, 60))
+        try:
+            head, final = r.headers.get("Content-Disposition", ""), r.url
+        finally:
+            r.close()
+        m = re.search(r"filename\*\s*=\s*[\w-]*'[^']*'([^;]+)", head, re.I)
+        if m:
+            real = unquote(m.group(1).strip().strip('"'))
+        else:
+            m = (re.search(r'filename\s*=\s*"([^"]+)"', head, re.I)
+                 or re.search(r"filename\s*=\s*([^;]+)", head, re.I))
+            real = unquote(m.group(1).strip()) if m else ""
+            try:                               # UTF-8 that was read as Latin-1
+                real = real.encode("latin-1").decode("utf-8")
+            except UnicodeError:
+                pass
+        if not real:                           # the link leads to a named file
+            last = Path(unquote(urlparse(final).path)).name
+            real = last if Path(last).suffix.lower() in exts else ""
+        real = re.split(r"[/\\]", real)[-1].strip(". ")
+        if real:
+            return _safe_name("http://x/" + quote(real, safe=""))
+    except Exception:
+        pass
+    return _safe_name(url)
+
+
 def _download_external(url, idx, total):
     """
     Download an external URL to /content (parallel → multi → single stream).
@@ -2269,7 +2313,7 @@ def _download_external(url, idx, total):
         local = _drive_download_local(fid, name, int(meta.get("size", 0)))
         return (local, Path(FOLDER) / name) if local else (None, None)
 
-    name       = _safe_name(url)
+    name       = _link_name(url)
     drive_dest = Path(FOLDER) / name
     dest       = Path("/content") / name
     tmp        = Path("/content") / f".{name}.part"
@@ -2830,6 +2874,8 @@ def run_fix_and_upload(first_url=None):
     ok = fail = 0
 
     for i, url in enumerate(urls):
+        if _RENAME:
+            _RENAME.update(alone=len(urls) == 1, nth=i)
         local_path, drive_path = _download_external(url, i, len(urls))
         if local_path is None:
             fail += 1
