@@ -848,8 +848,7 @@ def _get_folder_id(tok):
         return None
 
     _FOLDER_ID_CACHE = usable[0]["id"]
-    print(f"  {G}✔ Uploads go to the shared drive: {usable[0]['name']}{X}  "
-          f"{D}https://drive.google.com/drive/folders/{_FOLDER_ID_CACHE}{X}")
+    print(f"  {G}✔ Uploads go to the shared drive: {usable[0]['name']}{X}")
     return _FOLDER_ID_CACHE
 
 
