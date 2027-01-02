@@ -538,6 +538,7 @@ class LiveBar:
         self._lt    = time.time()
         self._spd   = 0.0
         self._alive = True
+        self._note  = ("", 0.0)     # [text, show until]
         LiveBar._running.add(self)
         threading.Thread(target=self._loop, daemon=True).start()
 
@@ -548,6 +549,10 @@ class LiveBar:
             with bar._lock:         # wait for a draw in progress
                 bar._alive = False
             cls._running.discard(bar)
+
+    def say(self, text, seconds=6):
+        """Show a short message inside the bar; it goes away by itself."""
+        self._note = (text, time.time() + seconds)
 
     def update(self, n):
         """Add n bytes to the completed count and refresh speed."""
@@ -590,10 +595,13 @@ class LiveBar:
             eta    = (self.total - self.done) / spd if spd > 0 else 0
             ela    = int(time.time() - self._t0)
             ph     = f" {D}{self.phase}{X}" if self.phase else ""
+            note, until = self._note
+            tail   = (f"{Y}{note}{X}" if note and time.time() < until
+                      else f"ETA {_fmt_eta(eta)}  {ela}s   ")
             sys.stdout.write(
                 f"\r\033[K  {C}{self.label:<26}{X}{ph} [{bar}] "
                 f"{pct * 100:5.1f}%  {_fmt_size(self.done)}/{_fmt_size(self.total)}  "
-                f"{Y}{spd_s}{X}  ETA {_fmt_eta(eta)}  {ela}s   "
+                f"{Y}{spd_s}{X}  {tail}"
             )
             sys.stdout.flush()
 
@@ -2047,8 +2055,9 @@ def _parallel_dl(get, part, size, bar, key, n_conn=THREADS):
 
     if segs:
         have = size - sum(e - p + 1 for p, e in segs)
+        if not bar.done:                       # not when it only goes on with fewer
+            bar.say(f"🔁 resuming from {_fmt_size(have)}")
         bar.set_done(have)
-        print(f"  {C}🔁 Resuming from {_fmt_size(have)} / {_fmt_size(size)}{X}")
     else:
         _discard_part(part)
         n    = max(1, min(n_conn, size // 1_048_576))
@@ -2173,7 +2182,7 @@ def _parallel_polite(get, part, size, bar, key):
                 if bar.done:                   # keep it: the same link resumes
                     raise
                 raise _RangeRejected(str(e)) from e
-            print(f"\n  {Y}⚠ {e} — going on with {fewer}...{X}")
+            bar.say(f"⚠ too many connections — going on with {fewer}", 8)
             time.sleep(3)
 
 
@@ -2226,7 +2235,7 @@ def _drive_api_dl(fid, part, size, bar, token):
                 try:
                     return _parallel_polite(get, part, real, bar, fid)
                 except _RangeRejected as e:
-                    print(f"\n  {Y}⚠ {e} — switching to single stream.{X}")
+                    bar.say(f"⚠ {e} — single stream", 8)
         _discard_part(part)
         _stream_dl(get, part, bar)
     except _TooBusy as e:
@@ -2434,7 +2443,7 @@ def _url_download(url, part, size, parallel, bar):
             except _RangeRejected as e:
                 _discard_part(part)
                 bar.set_done(0)
-                print(f"\n  {Y}⚠ {e} — trying fewer connections...{X}")
+                bar.say(f"⚠ {e} — trying another way", 8)
     _discard_part(part)
     _stream_dl(get, part, bar)
 
