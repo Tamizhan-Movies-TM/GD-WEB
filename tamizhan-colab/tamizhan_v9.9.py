@@ -1152,8 +1152,11 @@ def _name_audio(fp):
     groups = []                                # neighbours with the same audio
     for code in order:
         name, det = _NAME_LANGS.get(code, code.capitalize()), " & ".join(langs[code])
-        if groups and groups[-1][1] == det:
+        plain = det.replace("DD+", "DD")       # DD and DD+ with the same numbers go together
+        if groups and groups[-1][1].replace("DD+", "DD") == plain:
             groups[-1][0].append(name)
+            if groups[-1][1] != det:
+                groups[-1][1] = plain
         else:
             groups.append([[name], det])
     if not groups:
