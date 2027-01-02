@@ -1007,6 +1007,7 @@ def _gdrive_list_folder(folder_fid, tok, recursive=True, _prefix=""):
 # ══════════════════════════════════════════════════════════════════════
 #  AUTO-RENAME  (real details, read from the file on the Colab disk)
 # ══════════════════════════════════════════════════════════════════════
+_UPLOADED = ""                                 # name of the last file sent to Drive
 # What the user gave for the files of this run, or None = keep the names.
 # Keys: title, year, season, episode, source, untouched, typed, single, alone, nth.
 _RENAME = None
@@ -1115,7 +1116,11 @@ def _audio_detail(s):
 
 
 def _name_audio(fp):
-    """"[Tamil + Telugu] - (AAC 2.0)", in the order of LANG_ORDER."""
+    """
+    (languages, details), in the order of LANG_ORDER:
+    ("[Tamil + Telugu]", "(AAC 2.0)"), for one language ("Tamil", "(AAC 2.0)"),
+    and with different audio ("[Tamil (DD+5.1...) + Eng (AAC 2.0)]", "").
+    """
     langs = {}
     for s in _probe(fp, "a"):
         code = _norm_lang(s.get("tags", {}).get("language", "und"))
@@ -1135,10 +1140,12 @@ def _name_audio(fp):
         else:
             groups.append([[name], det])
     if not groups:
-        return ""
+        return "", ""
+    if len(langs) == 1:
+        return groups[0][0][0], f"({groups[0][1]})"
     if len(groups) == 1:
-        return f"[{' + '.join(groups[0][0])}] - ({groups[0][1]})"
-    return "[" + " + ".join(f"{' + '.join(n)} ({d})" for n, d in groups) + "]"
+        return f"[{' + '.join(groups[0][0])}]", f"({groups[0][1]})"
+    return "[" + " + ".join(f"{' + '.join(n)} ({d})" for n, d in groups) + "]", ""
 
 
 def _auto_name(local, old):
@@ -1178,10 +1185,16 @@ def _auto_name(local, old):
                  else f"{round(size / 2**20)}MB")
         subs  = {_norm_lang(s.get("tags", {}).get("language", "und")) for s in _probe(local, "s")}
         head  = f"{title} ({year})" + (f" S{season} EP{own['episode']}" if season else "")
+        langs, audio = _name_audio(local)
+        if langs and "[" not in langs:         # only one language
+            if season:
+                langs = f"[{langs}]"
+            else:                              # a movie: "Deluxe (2026) Tamil 4K SDR - ..."
+                head, langs = f"{head} {langs}", ""
         first = [quality, source] if quality.startswith("4K") and not season else [source, quality]
         parts = [*first, codec,
                  "UNTOUCHED" if plan["untouched"] or own["untouched"] else "",
-                 _name_audio(local), size, "ESub" if "eng" in subs else ""]
+                 langs, audio, size, "ESub" if "eng" in subs else ""]
         new = f"{head} {' - '.join(p for p in parts if p)}{Path(old).suffix}"
         if new != old:
             print(f"  {G}✎ New name:{X} {Y}{new}{X}")
@@ -1509,9 +1522,11 @@ def _upload_to_drive(local_tmp, drive_fp, known_fid=None, dest_folder_id=None):
     """
     local_tmp = Path(local_tmp)
     drive_fp  = Path(drive_fp)
+    global _UPLOADED
     old_name  = drive_fp.name                  # menus 4 and 5: only if asked for
     drive_fp  = drive_fp.with_name(_auto_name(local_tmp, old_name))
     new_name  = drive_fp.name if known_fid and drive_fp.name != old_name else None
+    _UPLOADED = drive_fp.name
     file_size = local_tmp.stat().st_size
     label     = drive_fp.stem[:26]
     mime      = _MIME_MAP.get(local_tmp.suffix.lower(), "application/octet-stream")
@@ -2822,14 +2837,14 @@ def auto_fix_v6(fp, known_fid=None, drive_dest=None,
         if dest_folder_id:
             res = _upload_to_drive(fp, drive_fp, None, dest_folder_id=dest_folder_id)
             if res:
-                print(f"  {G}✔ Fix complete (no remux)!{X}  {Y}{out_name[:55]}{X}")
+                print(f"  {G}✔ Fix complete (no remux)!{X}  {Y}{_UPLOADED}{X}")
             return res
         # v9.2 FIX: a freshly downloaded local file (menu 1) has NO copy on
         # Drive yet — a smart skip must still upload it, not just return.
         if not known_fid and drive_dest and _is_local(fp):
             res = _upload_to_drive(fp, drive_fp, None)
             if res:
-                print(f"  {G}✔ Fix complete (no remux)!{X}  {Y}{drive_fp.name[:55]}{X}")
+                print(f"  {G}✔ Fix complete (no remux)!{X}  {Y}{_UPLOADED}{X}")
             return res
         if known_fid and _rename_drive_file(known_fid, fp, drive_fp.name):
             return "renamed"
@@ -2905,7 +2920,7 @@ def auto_fix_v6(fp, known_fid=None, drive_dest=None,
     else:
         result = _upload_to_drive(tmp, drive_fp, known_fid)
     if result:
-        print(f"\n  {G}✔ Fix complete!{X}  {Y}{drive_fp.name[:55]}{X}")
+        print(f"\n  {G}✔ Fix complete!{X}  {Y}{_UPLOADED}{X}")
     return result
 
 
