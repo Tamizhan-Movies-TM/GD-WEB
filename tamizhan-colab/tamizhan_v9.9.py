@@ -1252,7 +1252,7 @@ def _ask_rename(drive=False):
 
 
 def _ask_rename_zip(folder_name):
-    """[2] [3] The name of the new folder already says it all."""
+    """[2] The name of the new folder already says it all."""
     global _RENAME
     p = _set_rename(folder_name)
     what = (f"{p['title']} ({p['year']})" + (f" S{p['season']} EP.." if p["season"] else "")
@@ -3236,7 +3236,7 @@ def gdrive_zip_extractor():
     if not folder_name or folder_name in ("0", "back", "cancel", "q", "quit"):
         print(f"  {Y}↩ Cancelled — returning to menu.{X}")
         return
-    _ask_rename_zip(folder_name)
+    _set_rename(folder_name)                   # no question: episodes are always renamed
 
     try:
         tok = _token()
