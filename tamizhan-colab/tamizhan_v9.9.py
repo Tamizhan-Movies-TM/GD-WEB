@@ -1282,7 +1282,9 @@ def _plan_links(urls):
     auto, unclear = dict(_set_rename("", typed=True)), []
     for i, url in enumerate(urls):
         fid  = _extract_fid(url) if _GOOGLE_URL.match(url) else None
+        _waiting("Asking for the file name...")
         name = (_get_fname(fid) if fid else _link_name(url)) or ""
+        _waiting()
         t    = _read_title(Path(name).stem)
         lack = [k for k in ("title", "year", "source") if not t[k]]
         if t["season"] and t["episode"] == "":
@@ -2387,14 +2389,26 @@ def _drive_download_local(fid, fname, size):
 # ══════════════════════════════════════════════════════════════════════
 #  EXTERNAL URL DOWNLOADER  (parallel → fewer connections → stream)
 # ══════════════════════════════════════════════════════════════════════
+ASK_TIMEOUT = (10, 30)                         # a question, not a download
+_LINK_RANGE = {}                               # url → (parallel?, size), used once
+
+
+def _waiting(text=""):
+    """A line that is there only while a website is asked; "" removes it."""
+    sys.stdout.write("\r\033[K" + (f"  {D}⏳ {text}{X}" if text else ""))
+    sys.stdout.flush()
+
+
 def _server_range(url):
     """
     Check whether the server supports HTTP Range requests.
     Returns (supports_range: bool, content_length: int).
     """
+    if url in _LINK_RANGE:                     # _link_name has just seen it
+        return _LINK_RANGE.pop(url)
     try:
         h  = _SESSION.head(
-            url, timeout=TIMEOUT, allow_redirects=True,
+            url, timeout=ASK_TIMEOUT, allow_redirects=True,
             headers={"Accept-Encoding": "identity"},
         )
         if h.status_code not in (405, 403, 520, 521, 522, 523, 524):
@@ -2407,7 +2421,7 @@ def _server_range(url):
     try:
         r = _SESSION.get(
             url, headers={"Range": "bytes=0-0"},
-            stream=True, timeout=TIMEOUT, allow_redirects=True,
+            stream=True, timeout=ASK_TIMEOUT, allow_redirects=True,
         )
         try:
             for _ in r.iter_content(16):
@@ -2427,7 +2441,7 @@ def _server_range(url):
         pass
 
     try:
-        r = _SESSION.get(url, stream=True, timeout=TIMEOUT, allow_redirects=True)
+        r = _SESSION.get(url, stream=True, timeout=ASK_TIMEOUT, allow_redirects=True)
         try:
             for _ in r.iter_content(16):
                 break
@@ -2473,9 +2487,13 @@ def _link_name(url):
     if Path(unquote(urlparse(url).path)).suffix.lower() in exts:
         return _safe_name(url)
     try:
-        r = _SESSION.get(url, headers={"Range": "bytes=0-0"}, stream=True, timeout=(10, 60))
+        r = _SESSION.get(url, headers={"Range": "bytes=0-0"}, stream=True,
+                         timeout=ASK_TIMEOUT)
         try:
             head, final = r.headers.get("Content-Disposition", ""), r.url
+            total = r.headers.get("Content-Range", "").rsplit("/", 1)[-1]
+            if r.status_code == 206 and total.isdigit():
+                _LINK_RANGE[url] = (True, int(total))
         finally:
             r.close()
         m = re.search(r"filename\*\s*=\s*[\w-]*'[^']*'([^;]+)", head, re.I)
@@ -2525,7 +2543,9 @@ def _download_external(url, idx, total):
 
     print(f"\n{W}[{idx + 1}/{total}]{X} {Y}{name}{X}")
 
+    _waiting("Waiting for the website's answer...")
     parallel, size = _server_range(url)
+    _waiting()
     if parallel:
         print(f"  {G}✔ Parallel ({THREADS} threads){X}  {_fmt_size(size)}")
     else:
