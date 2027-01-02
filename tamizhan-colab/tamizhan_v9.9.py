@@ -3990,7 +3990,7 @@ def main_menu():
   {G}[5]{X} 🤖  Auto-Fix via Drive URL — Folder or File(s)  {D}(paste any Drive folder/file URL, can rename too){X}
   {G}[6]{X} ✏️  Manual Edit Tracks → Remux → Upload  {D}(edit audio+sub title & lang before remux){X}
   {G}[7]{X} 🔑  One-time Google login  {D}(set up once — no popup on later runs){X}
-  {G}[0]{X} 🚪  Exit
+  {G}[0]{X} ⏻  Exit
 """)
         try:
             ch = _input(f"  {W}Choice: {X}").strip()
