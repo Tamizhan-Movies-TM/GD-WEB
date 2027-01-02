@@ -1250,18 +1250,6 @@ def _ask_rename(drive=False):
         plan["untouched"] = plan["untouched"] or src["untouched"]
 
 
-def _ask_rename_zip(folder_name):
-    """[2] The name of the new folder already says it all."""
-    global _RENAME
-    p = _set_rename(folder_name)
-    what = (f"{p['title']} ({p['year']})" + (f" S{p['season']} EP.." if p["season"] else "")
-            if p["title"] else "title from each file's own name")
-    print(f"\n  {C}✎ Auto-rename:{X} {Y}{what} {p['source']}{X}  "
-          f"{D}+ quality, codec, audio, size from each file{X}")
-    if _input("  Enter = yes, n = keep the names: ").strip().lower() in ("n", "no", "0"):
-        _RENAME = None
-
-
 # ══════════════════════════════════════════════════════════════════════
 #  DRIVE UPLOAD  (resumable API — Maximum Speed)
 # ══════════════════════════════════════════════════════════════════════
@@ -3114,7 +3102,7 @@ def direct_zip_downloader():
     if not folder_name or folder_name in ("0", "back", "cancel", "q", "quit"):
         print(f"  {Y}↩ Cancelled — returning to menu.{X}")
         return
-    _ask_rename_zip(folder_name)
+    _set_rename(folder_name)                   # no question: episodes are always renamed
 
     try:
         tok = _token()
