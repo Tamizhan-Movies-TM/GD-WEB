@@ -20,7 +20,6 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from functools import lru_cache
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
@@ -1250,8 +1249,8 @@ def _ask_rename(drive=False):
         print(f"     {Y}Love Me Love My Voice (2023) S01 TRUE WEB-DL UNTOUCHED{X}")
         print(f"     {Y}Marsupilami (2026) AMZN WEB-DL{X}")
     else:
-        print(f"  {D}Type title, year and source, for example:{X}")
-        print(f"     {Y}Movie Name (Year) NF WEB-DL{X}")
+        print(f"  {D}Type title, year and source, for example: "
+              f"{X}{Y}Movie Name (Year) NF WEB-DL{X}")
     if drive:
         print(f"  {W}Enter = keep the names{X}{D} · y = take title, year and source from each "
               f"file's own name{X}")
@@ -1281,11 +1280,18 @@ def _plan_links(urls):
     the episode of a series) needs no question; only the others are asked for.
     """
     print(f"\n  {C}✎ Auto-rename{X}")
-    auto, unclear = dict(_set_rename("", typed=True)), []
+    auto, unclear, dead = dict(_set_rename("", typed=True)), [], []
     for i, url in enumerate(urls):
         fid  = _extract_fid(url) if _GOOGLE_URL.match(url) else None
         _waiting("Asking for the file name...")
-        name = (_get_fname(fid) if fid else _link_name(url)) or ""
+        try:
+            name = (_get_fname(fid) if fid else _link_name(url)) or ""
+        except _LinkRefused as e:
+            _waiting()
+            dead.append(i)
+            print(f"  {R}✘ [{i + 1}] The website refuses this link ({e}).{X}\n"
+                  f"  {Y}   {_REFUSED_TEXT}{X}")
+            continue
         _waiting()
         t    = _read_title(Path(name).stem)
         lack = [k for k in ("title", "year", "source") if not t[k]]
@@ -1302,11 +1308,13 @@ def _plan_links(urls):
                   + (f" EP{t['episode']}" if t["episode"] else "") + f" {t['source']}{X}")
     plans = [auto] * len(urls)
     if unclear:
-        if len(unclear) < len(urls):
+        if len(unclear) + len(dead) < len(urls):
             print(f"  {D}What you type is used only for the links with ⚠.{X}")
         _ask_rename()
         for nth, i in enumerate(unclear):      # several links count up in their order
             plans[i] = _RENAME and {**_RENAME, "alone": len(unclear) == 1, "nth": nth}
+    for i in dead:
+        plans[i] = "dead"
     return plans
 
 
@@ -2393,6 +2401,14 @@ def _drive_download_local(fid, fname, size):
 # ══════════════════════════════════════════════════════════════════════
 ASK_TIMEOUT = (10, 30)                         # a question, not a download
 _LINK_RANGE = {}                               # url → (parallel?, size), used once
+_LINK_NAMES = {}                               # url → name the website gave
+_REFUSED = {401, 403, 404, 410}
+_REFUSED_TEXT = ("The link has expired, was for one use, or works only in the browser "
+                 "that opened it. Get a new link and paste it at once.")
+
+
+class _LinkRefused(RuntimeError):
+    """The website does not give this file (any more)."""
 
 
 def _waiting(text=""):
@@ -2479,7 +2495,6 @@ def _url_download(url, part, size, parallel, bar):
     _stream_dl(get, part, bar)
 
 
-@lru_cache(maxsize=None)
 def _link_name(url):
     """
     File name for a download link. When the link itself has none (only a code),
@@ -2488,9 +2503,17 @@ def _link_name(url):
     exts = (".mkv", ".mp4", ".avi", ".mov", ".ts", ".m4v", ".webm", ".zip", ".rar", ".7z")
     if Path(unquote(urlparse(url).path)).suffix.lower() in exts:
         return _safe_name(url)
+    if url in _LINK_NAMES:
+        return _LINK_NAMES[url]
     try:
         r = _SESSION.get(url, headers={"Range": "bytes=0-0"}, stream=True,
                          timeout=ASK_TIMEOUT)
+        if r.status_code in _REFUSED:          # perhaps it only dislikes the Range
+            r.close()
+            r = _SESSION.get(url, stream=True, timeout=ASK_TIMEOUT)
+            if r.status_code in _REFUSED:
+                r.close()
+                raise _LinkRefused(f"HTTP {r.status_code}")
         try:
             head, final = r.headers.get("Content-Disposition", ""), r.url
             total = r.headers.get("Content-Range", "").rsplit("/", 1)[-1]
@@ -2514,7 +2537,10 @@ def _link_name(url):
             real = last if Path(last).suffix.lower() in exts else ""
         real = re.split(r"[/\\]", real)[-1].strip(". ")
         if real:
-            return _safe_name("http://x/" + quote(real, safe=""))
+            _LINK_NAMES[url] = _safe_name("http://x/" + quote(real, safe=""))
+            return _LINK_NAMES[url]
+    except _LinkRefused:
+        raise
     except Exception:
         pass
     return _safe_name(url)
@@ -2538,7 +2564,12 @@ def _download_external(url, idx, total):
         local = _drive_download_local(fid, name, int(meta.get("size", 0)))
         return (local, Path(FOLDER) / name) if local else (None, None)
 
-    name       = _link_name(url)
+    try:
+        name   = _link_name(url)
+    except _LinkRefused as e:
+        print(f"\n{W}[{idx + 1}/{total}]{X} {R}✘ The website refuses this link ({e}).{X}\n"
+              f"  {Y}   {_REFUSED_TEXT}{X}")
+        return None, None
     drive_dest = Path(FOLDER) / name
     dest       = Path("/content") / name
     tmp        = Path("/content") / f".{name}.part"
@@ -2568,7 +2599,10 @@ def _download_external(url, idx, total):
         return dest, drive_dest
     except Exception as e:
         bar.finish(False)
-        print(f"  {R}✘ Failed: {e}{X}")
+        if re.search(r"\b(401|403|404|410)\b", str(e)):
+            print(f"  {R}✘ The website refuses this link.{X}\n  {Y}   {_REFUSED_TEXT}{X}")
+        else:
+            print(f"  {R}✘ Failed: {e}{X}")
         if _part_state(tmp).exists():
             print(f"  {C}🔁 Partial download kept — enter the same URL again to resume.{X}")
         else:
@@ -3119,6 +3153,9 @@ def run_fix_and_upload(first_url=None):
     ok = fail = 0
 
     for i, url in enumerate(urls):
+        if plans[i] == "dead":                 # said above already
+            fail += 1
+            continue
         _RENAME = plans[i]
         local_path, drive_path = _download_external(url, i, len(urls))
         if local_path is None:
