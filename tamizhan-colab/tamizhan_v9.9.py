@@ -1186,12 +1186,12 @@ def _auto_name(local, old):
         subs  = {_norm_lang(s.get("tags", {}).get("language", "und")) for s in _probe(local, "s")}
         head  = f"{title} ({year})" + (f" S{season} EP{own['episode']}" if season else "")
         langs, audio = _name_audio(local)
+        first = [quality, source] if quality.startswith("4K") and not season else [source, quality]
         if langs and "[" not in langs:         # only one language
             if season:
                 langs = f"[{langs}]"
-            else:                              # a movie: "Deluxe (2026) Tamil 4K SDR - ..."
-                head, langs = f"{head} {langs}", ""
-        first = [quality, source] if quality.startswith("4K") and not season else [source, quality]
+            else:                              # "Deluxe (2026) Tamil TRUE WEB-DL - 4K SDR - ..."
+                head, langs, first = f"{head} {langs}", "", [source, quality]
         parts = [*first, codec,
                  "UNTOUCHED" if plan["untouched"] or own["untouched"] else "",
                  langs, audio, size, "ESub" if "eng" in subs else ""]
