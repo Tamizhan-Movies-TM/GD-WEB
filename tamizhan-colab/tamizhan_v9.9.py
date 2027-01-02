@@ -1019,7 +1019,11 @@ _NAME_LANGS = {
     "mar": "Mar", "pan": "Pan", "guj": "Guj", "tur": "Tur", "ara": "Ara",
     "por": "Por", "ind": "Ind", "vie": "Vie",
 }
-_SERVICE = re.compile(r"\b(NF|AMZN|JHS|ZEE5|SONYLIV|SUNNXT|AHA|ATVP)\b")
+_SERVICE = re.compile(r"\b(NF|AMZN|JHS|JIOHS|JIOHOTSTAR|JioHotstar|ZEE5|SONYLIV|SUNNXT|AHA|ATVP)\b")
+# where the title ends in a name without a year
+_TITLE_END = re.compile(
+    r"\b(?:\d{3,4}p|4K|UHD|WEB[ -]?(?:DL|Rip)|TRUE[ -]WEB|Blu[ -]?Ray|(?:HQ[ -])?HD[ -]?Rip|"
+    r"(?:BR|BD|DVD)[ -]?Rip|x26[45]|H[ .]?26[45]|HEVC)\b", re.I)
 _KINDS = [
     (r"(?:BR|BD)[ -]?Rip", "BR-Rip"), (r"Blu[ -]?Ray", "BluRay"),
     (r"HQ[ -]HD[ -]?Rip", "HQ HDRip"), (r"HD[ -]?Rip", "HDRip"),
@@ -1058,10 +1062,13 @@ def _read_title(text):
     kind  = next((name for pat, name in _KINDS
                   if re.search(r"\b" + pat + r"\b", rest, re.I)), "")
     serv  = _SERVICE.search(rest)
+    serv  = serv.group(1) if serv else ""
+    if serv.upper().startswith("JIO"):
+        serv = "JHS"
     return {
         "title": title, "year": yr.group(1) if yr else "",
         "season": se.group(1).zfill(2) if se else "", "episode": episode,
-        "source": " ".join(x for x in (serv.group(1) if serv else "", kind) if x),
+        "source": " ".join(x for x in (serv, kind) if x),
         "untouched": bool(re.search(r"\bUNTOUCHED\b", rest, re.I)),
     }
 
@@ -1274,13 +1281,46 @@ def _ask_rename(drive=False):
         plan["untouched"] = plan["untouched"] or src["untouched"]
 
 
+def _bare_title(name):
+    """The title in a name without a year ("Beyond.the.Shadows.720p..."), or ""."""
+    t = _read_title(name)
+    if t["title"]:
+        return t["title"]
+    text = re.sub(r"[._\s]+", " ", _clean_site_prefix(name)).strip()
+    end  = _TITLE_END.search(text)
+    serv = _SERVICE.search(text)
+    cut  = min([m.start() for m in (end, serv) if m] or [0])
+    title = re.sub(r'[/\\<>"|?*]', "", text[:cut]).strip(" -_.([")
+    words = title.split()
+    if (not re.search(r"[^\W\d_]", title)
+            or re.fullmatch(r"(?:download|video|movie|film|file|index)(?: \w*\d\w*)?", title, re.I)
+            or (len(words) == 1 and len(title) > 11 and re.search(r"\d", title))):
+        return ""                              # a code or a general word is no title
+    return title
+
+
+def _ask_year(title):
+    """Only the year is missing. A full title may be typed too. None = keep the name."""
+    print(f"  {D}Enter = keep the name{X}")
+    while True:
+        text = _input(f"  Year of {title}: ").strip()
+        if text.lower() in ("", "n", "no", "0"):
+            return None
+        year = re.fullmatch(r"[(\[]?((?:19|20)\d\d)[)\]]?", text)
+        plan = _set_rename(f"{title} ({year.group(1)})" if year else text, typed=True)
+        if plan["title"]:
+            return {**plan, "episode": ""}     # the episode comes from the file's name
+        print(f"  {Y}⚠ Type the year, for example: 2026{X}")
+
+
 def _plan_links(urls):
     """
     [1] The rename plan of each link. A name with title, year and source (and
-    the episode of a series) needs no question; only the others are asked for.
+    the episode of a series) needs no question; only what is missing is asked for.
     """
     print(f"\n  {C}✎ Auto-rename{X}")
     auto, unclear, dead = dict(_set_rename("", typed=True)), [], []
+    no_year = {}                               # title -> links where only the year is missing
     for i, url in enumerate(urls):
         fid  = _extract_fid(url) if _GOOGLE_URL.match(url) else None
         _waiting("Asking for the file name...")
@@ -1294,19 +1334,27 @@ def _plan_links(urls):
             continue
         _waiting()
         t    = _read_title(Path(name).stem)
+        t["title"] = t["title"] or _bare_title(Path(name).stem)
         lack = [k for k in ("title", "year", "source") if not t[k]]
         if t["season"] and t["episode"] == "":
             lack.append("episode")
         elif t["episode"] and not t["season"]:
             lack.append("season")
         if lack:
-            unclear.append(i)
+            if lack == ["year"]:
+                no_year.setdefault(t["title"], []).append(i)
+            else:
+                unclear.append(i)
             print(f"  {Y}⚠ [{i + 1}] {name[:60]}  (missing: {', '.join(lack)}){X}")
         else:
             print(f"  {G}✔ [{i + 1}] {t['title']} ({t['year']})"
                   + (f" S{t['season']}" if t["season"] else "")
                   + (f" EP{t['episode']}" if t["episode"] else "") + f" {t['source']}{X}")
     plans = [auto] * len(urls)
+    for title, links in no_year.items():       # one question for all episodes of a series
+        plan = _ask_year(title)
+        for i in links:
+            plans[i] = plan
     if unclear:
         if len(unclear) + len(dead) < len(urls):
             print(f"  {D}What you type is used only for the links with ⚠.{X}")
