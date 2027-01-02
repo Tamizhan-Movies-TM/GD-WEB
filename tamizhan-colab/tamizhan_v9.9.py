@@ -648,14 +648,14 @@ def _install_tools():
     ok = True
     for pkg, apt_pkg in [("mkvmerge", "mkvtoolnix"), ("ffmpeg", "ffmpeg")]:
         if shutil.which(pkg):
-            print(f"{G}✔ {pkg} ready.{X}")
+            print(f"  {G}✔ {pkg} ready.{X}")
             continue
-        print(f"{Y}📦 Installing {pkg}...{X}", end="", flush=True)
+        print(f"  {Y}📦 Installing {pkg}...{X}", end="", flush=True)
         good, err = _apt_install(apt_pkg)
         if good and shutil.which(pkg):
-            print(f"\r{G}✔ {pkg} installed.        {X}")
+            print(f"\r  {G}✔ {pkg} installed.        {X}")
         else:
-            print(f"\r{R}✘ {pkg} install failed.{X}")
+            print(f"\r  {R}✘ {pkg} install failed.{X}")
             if err.strip():
                 print(f"{D}{err.strip()}{X}")
             ok = False
@@ -666,8 +666,8 @@ def _ensure_unzip():
     """Install unzip via apt if not already present."""
     if not shutil.which("unzip"):
         good, _ = _apt_install("unzip")
-        print(f"{G}✔ unzip ready.{X}" if good
-              else f"{R}✘ unzip install failed.{X}")
+        print(f"  {G}✔ unzip ready.{X}" if good
+              else f"  {R}✘ unzip install failed.{X}")
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -686,9 +686,9 @@ def _colab_auth():
                 from google.colab import auth as _ca
                 _ca.authenticate_user()
                 _AUTH_DONE = True
-                print(f"{G}✔ Google auth complete.{X}")
+                print(f"  {G}✔ Google auth complete.{X}")
             except Exception as e:
-                print(f"{Y}⚠ Auth failed: {e}{X}")
+                print(f"  {Y}⚠ Auth failed: {e}{X}")
 
 
 def _token(force=False):
